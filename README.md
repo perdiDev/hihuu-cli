@@ -134,3 +134,9 @@ make release        # cross-compiles linux/darwin/windows (amd64/arm64) + checks
 ```
 
 GitHub Actions workflows are included in `.github/workflows/ci.yml` (cross-OS CI) and `.github/workflows/release.yml` (tagged `v*.*.*` releases).
+
+## License
+
+`hihuu-cli` is open source and released under the [MIT License](LICENSE).
+
+The Hihuu backend (`hihuu-backend`) and hosted service are proprietary and closed source. Contributions to this repository are welcome and only require mock/unit tests (`make check`) without access to the production backend.
