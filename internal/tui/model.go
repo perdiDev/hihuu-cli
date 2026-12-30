@@ -10,6 +10,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/perdidev/hihuu-cli/internal/client"
 	"github.com/perdidev/hihuu-cli/internal/model"
 	"github.com/perdidev/hihuu-cli/internal/store"
 )
@@ -57,6 +58,9 @@ const (
 
 type focusTickMsg time.Time
 
+type realtimeEventMsg client.RealtimeEvent
+type realtimeConnectedMsg bool
+
 // Options configures a TUI session.
 type Options struct {
 	Store      *store.LocalStore
@@ -64,6 +68,7 @@ type Options struct {
 	UserID     string
 	InitialTab Tab
 	Now        func() time.Time
+	Realtime   *client.RealtimeListener
 }
 
 // Model is the root Bubble Tea model for hihuu-cli.
@@ -106,6 +111,10 @@ type Model struct {
 	// Status banner message
 	statusMsg string
 	statusErr bool
+
+	// Optional realtime WebSocket listener
+	realtime     *client.RealtimeListener
+	realtimeLive bool
 }
 
 // NewModel constructs an initialized TUI model from local store data.
@@ -154,6 +163,7 @@ func NewModel(opts Options) (Model, error) {
 		titleInput:     ti,
 		bodyInput:      bi,
 		filterInput:    fi,
+		realtime:       opts.Realtime,
 	}
 	return m, nil
 }
@@ -178,7 +188,33 @@ func (m Model) now() time.Time {
 
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
-	return nil
+	if m.realtime == nil {
+		return nil
+	}
+	return tea.Batch(
+		waitRealtimeEventCmd(m.realtime),
+		waitRealtimeConnCmd(m.realtime),
+	)
+}
+
+func waitRealtimeEventCmd(l *client.RealtimeListener) tea.Cmd {
+	return func() tea.Msg {
+		evt, ok := <-l.Events
+		if !ok {
+			return nil
+		}
+		return realtimeEventMsg(evt)
+	}
+}
+
+func waitRealtimeConnCmd(l *client.RealtimeListener) tea.Cmd {
+	return func() tea.Msg {
+		connected, ok := <-l.Connected
+		if !ok {
+			return nil
+		}
+		return realtimeConnectedMsg(connected)
+	}
 }
 
 // Update implements tea.Model.
@@ -187,6 +223,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		return m, nil
+
+	case realtimeConnectedMsg:
+		m.realtimeLive = bool(msg)
+		if m.realtimeLive {
+			m.setStatus("Realtime connected", false)
+		}
+		if m.realtime != nil {
+			return m, waitRealtimeConnCmd(m.realtime)
+		}
+		return m, nil
+
+	case realtimeEventMsg:
+		m.reload()
+		m.setStatus(fmt.Sprintf("Live update: %s", msg.Type), false)
+		if m.realtime != nil {
+			return m, waitRealtimeEventCmd(m.realtime)
+		}
 		return m, nil
 
 	case focusTickMsg:
