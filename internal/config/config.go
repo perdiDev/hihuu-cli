@@ -11,11 +11,16 @@ import (
 	"strings"
 )
 
+// DefaultAPIURL is the default Hihuu backend URL when neither config.json nor
+// HIHUU_API_URL is set. Official releases or local builds can override it via:
+//
+//	-ldflags "-X github.com/perdidev/hihuu-cli/internal/config.DefaultAPIURL=http://127.0.0.1:8787"
+var DefaultAPIURL = "https://hihuu-backend.devnamous.workers.dev"
+
 const (
-	DefaultAPIURL = "http://127.0.0.1:8787"
-	appDirName    = "hihuu"
-	configFile    = "config.json"
-	credsFile     = "credentials.json"
+	appDirName = "hihuu"
+	configFile = "config.json"
+	credsFile  = "credentials.json"
 )
 
 // Config holds non-sensitive CLI configuration.

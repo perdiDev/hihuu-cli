@@ -34,8 +34,9 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
+          DEFAULT_API_URL: ${{ vars.HIHUU_DEFAULT_API_URL || 'https://hihuu-backend.devnamous.workers.dev' }}
         run: |
-          make release VERSION="$VERSION" COMMIT="${COMMIT:0:7}"
+          make release VERSION="$VERSION" COMMIT="${COMMIT:0:7}" DEFAULT_API_URL="$DEFAULT_API_URL"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
