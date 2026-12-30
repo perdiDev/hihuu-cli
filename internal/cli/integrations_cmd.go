@@ -1,0 +1,142 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"strings"
+	"time"
+)
+
+func (a *App) runIntegrations(ctx context.Context, g globalOpts, args []string) error {
+	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(a.Stderr, `Manage optional external integrations (Google Tasks & Google Calendar).
+Hihuu keeps syncing App <-> CLI and backing up data independently even when disabled.
+
+Usage:
+  hihuu integrations [list]
+  hihuu integrations enable <google_tasks|google_calendar>
+  hihuu integrations disable <google_tasks|google_calendar>
+  hihuu integrations sync <google_tasks|google_calendar> [--full]
+`)
+		return nil
+	}
+
+	sub := "list"
+	rest := args
+	if len(args) > 0 {
+		sub = args[0]
+		rest = args[1:]
+	}
+
+	switch sub {
+	case "list", "status":
+		return a.runIntegrationsList(ctx, g)
+	case "enable":
+		return a.runIntegrationsToggle(ctx, g, rest, true)
+	case "disable":
+		return a.runIntegrationsToggle(ctx, g, rest, false)
+	case "sync":
+		return a.runIntegrationsSync(ctx, g, rest)
+	default:
+		return fmt.Errorf("unknown integrations subcommand %q (run `hihuu integrations help`)", sub)
+	}
+}
+
+func validateProviderArg(args []string) (string, error) {
+	if len(args) == 0 {
+		return "", fmt.Errorf("provider is required: google_tasks or google_calendar")
+	}
+	p := strings.TrimSpace(strings.ToLower(args[0]))
+	switch p {
+	case "google_tasks", "google_calendar":
+		return p, nil
+	default:
+		return "", fmt.Errorf("unsupported provider %q (use google_tasks or google_calendar)", p)
+	}
+}
+
+func (a *App) runIntegrationsList(ctx context.Context, g globalOpts) error {
+	c, _, err := a.apiClient(g, true)
+	if err != nil {
+		return err
+	}
+	items, err := c.ListIntegrations(ctx)
+	if err != nil {
+		return err
+	}
+	if g.jsonOutput {
+		return a.writeJSON(map[string]any{"integrations": items})
+	}
+	fmt.Fprintln(a.Stdout, "Optional Integrations:")
+	for _, it := range items {
+		state := "disabled"
+		if it.Enabled {
+			state = "enabled"
+		}
+		lastSynced := "never"
+		if it.LastSyncedAt != nil && *it.LastSyncedAt > 0 {
+			lastSynced = time.Unix(*it.LastSyncedAt, 0).Local().Format("2006-01-02 15:04")
+		}
+		line := fmt.Sprintf("  %-16s  %-8s  last sync: %s", it.Provider, state, lastSynced)
+		if it.LastError != nil && strings.TrimSpace(*it.LastError) != "" {
+			line += fmt.Sprintf("  (error: %s)", *it.LastError)
+		}
+		fmt.Fprintln(a.Stdout, line)
+	}
+	return nil
+}
+
+func (a *App) runIntegrationsToggle(ctx context.Context, g globalOpts, args []string, enabled bool) error {
+	provider, err := validateProviderArg(args)
+	if err != nil {
+		return err
+	}
+	c, _, err := a.apiClient(g, true)
+	if err != nil {
+		return err
+	}
+	updated, err := c.SetIntegrationEnabled(ctx, provider, enabled)
+	if err != nil {
+		return err
+	}
+	if g.jsonOutput {
+		return a.writeJSON(updated)
+	}
+	if enabled {
+		fmt.Fprintf(a.Stdout, "Enabled %s integration.\n", provider)
+	} else {
+		fmt.Fprintf(a.Stdout, "Disabled %s integration. Existing Hihuu data remains intact.\n", provider)
+	}
+	return nil
+}
+
+func (a *App) runIntegrationsSync(ctx context.Context, g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("integrations sync", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	full := fs.Bool("full", false, "Force a full resync ignoring saved cursors")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	provider, err := validateProviderArg(fs.Args())
+	if err != nil {
+		return err
+	}
+	c, _, err := a.apiClient(g, true)
+	if err != nil {
+		return err
+	}
+	res, err := c.SyncIntegration(ctx, provider, *full)
+	if err != nil {
+		return err
+	}
+	if g.jsonOutput {
+		return a.writeJSON(res)
+	}
+	if !res.Synced {
+		fmt.Fprintf(a.Stdout, "%s not synced (%s). Enable it first with `hihuu integrations enable %s`.\n", provider, res.Reason, provider)
+		return nil
+	}
+	fmt.Fprintf(a.Stdout, "Synced %s: +%d updated, -%d deleted.\n", provider, res.Pulled, res.Deleted)
+	return nil
+}

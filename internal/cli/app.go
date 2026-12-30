@@ -128,6 +128,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.runBackup(ctx, g, rest[1:])
 	case "sync":
 		return a.runSync(ctx, g, rest[1:])
+	case "integrations", "integration":
+		return a.runIntegrations(ctx, g, rest[1:])
 	case "note", "notes":
 		return a.runNote(g, rest[1:])
 	case "habit", "habits":
@@ -169,6 +171,7 @@ Commands:
   search            Search across local notes, journals, and habits
   export            Export local notes and journals to Markdown
   sync              Sync local working copy with Hihuu cloud backup
+  integrations      Toggle and sync optional Google Tasks / Calendar integrations
   note              Create, edit, search, pin, archive, and check notes
   todo              Manage Google Tasks synced with Hihuu
   habit             Track daily habits, check-ins, and streaks
