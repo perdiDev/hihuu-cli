@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,12 +22,13 @@ func (a *App) runBackup(ctx context.Context, g globalOpts, args []string) error 
 Usage:
   hihuu backup meta
   hihuu backup history
+  hihuu backup export [--output <file.json>]
   hihuu backup pull [--output <file.json>] [--snapshot <snapshot-id>]
   hihuu backup push <file.json>
   hihuu backup validate <file.json>
   hihuu backup inspect <file.json>
   hihuu backup diff [<base.json> <target.json>] [--snapshot <snapshot-id>]
-  hihuu backup restore <snapshot-id> --yes [--sync-local]
+  hihuu backup restore <snapshot-id|file.json> --yes [--sync-local]
   hihuu backup delete --yes
 `)
 		return nil
@@ -36,6 +39,8 @@ Usage:
 		return a.runBackupMeta(ctx, g)
 	case "history":
 		return a.runBackupHistory(ctx, g)
+	case "export":
+		return a.runBackupExport(ctx, g, args[1:])
 	case "pull":
 		return a.runBackupPull(ctx, g, args[1:])
 	case "push":
@@ -167,6 +172,52 @@ func (a *App) runBackupPull(ctx context.Context, g globalOpts, args []string) er
 		})
 	}
 	fmt.Fprintf(a.Stdout, "Saved verified backup to %s (%d bytes)\n", outPath, len(raw))
+	return nil
+}
+
+func (a *App) runBackupExport(ctx context.Context, g globalOpts, args []string) error {
+	fs := flag.NewFlagSet("backup export", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	var outPath string
+	fs.StringVar(&outPath, "output", "", "Write workspace backup JSON to file path (default: stdout)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	c, _, err := a.apiClient(g, true)
+	if err != nil {
+		return err
+	}
+
+	raw, err := c.ExportWorkspaceBackup(ctx)
+	if err != nil {
+		return err
+	}
+
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, raw, "", "  "); err != nil {
+		return fmt.Errorf("format workspace backup JSON: %w", err)
+	}
+	pretty.WriteByte('\n')
+
+	if strings.TrimSpace(outPath) == "" {
+		_, err = a.Stdout.Write(pretty.Bytes())
+		return err
+	}
+
+	if err := os.WriteFile(outPath, pretty.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write workspace backup file %s: %w", outPath, err)
+	}
+	if g.jsonOutput {
+		return a.writeJSON(map[string]any{
+			"output": outPath,
+			"size":   pretty.Len(),
+		})
+	}
+	fmt.Fprintf(a.Stdout, "Saved workspace backup to %s (%d bytes)\n", outPath, pretty.Len())
 	return nil
 }
 
@@ -314,13 +365,13 @@ func (a *App) runBackupRestore(ctx context.Context, g globalOpts, args []string)
 	fs := flag.NewFlagSet("backup restore", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var yes, syncLocal bool
-	fs.BoolVar(&yes, "yes", false, "Confirm overwriting active cloud backup with the snapshot")
-	fs.BoolVar(&syncLocal, "sync-local", false, "Also overwrite local working copy and update sync state")
+	fs.BoolVar(&yes, "yes", false, "Confirm restoring backup data")
+	fs.BoolVar(&syncLocal, "sync-local", false, "Also overwrite local working copy and update sync state (snapshot restore only)")
 
-	var snapshotID string
+	var target string
 	parseArgs := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		snapshotID = strings.TrimSpace(args[0])
+		target = strings.TrimSpace(args[0])
 		parseArgs = args[1:]
 	}
 	if err := fs.Parse(parseArgs); err != nil {
@@ -329,12 +380,16 @@ func (a *App) runBackupRestore(ctx context.Context, g globalOpts, args []string)
 		}
 		return err
 	}
-	if snapshotID == "" && fs.NArg() > 0 {
-		snapshotID = strings.TrimSpace(fs.Arg(0))
+	if target == "" && fs.NArg() > 0 {
+		target = strings.TrimSpace(fs.Arg(0))
 	}
-	if snapshotID == "" {
-		return errors.New("usage: hihuu backup restore <snapshot-id> --yes [--sync-local]")
+	if target == "" {
+		return errors.New("usage: hihuu backup restore <snapshot-id|file.json> --yes [--sync-local]")
 	}
+	if isWorkspaceBackupFileTarget(target) {
+		return a.runBackupRestoreWorkspaceFile(ctx, g, target, yes)
+	}
+	snapshotID := target
 	if !yes {
 		return fmt.Errorf("refusing to overwrite active cloud backup with snapshot %s without --yes", snapshotID)
 	}
@@ -398,6 +453,58 @@ func (a *App) runBackupRestore(ctx context.Context, g globalOpts, args []string)
 	if syncLocal {
 		fmt.Fprintln(a.Stdout, "Local working copy updated and marked synced.")
 	}
+	return nil
+}
+
+func isWorkspaceBackupFileTarget(target string) bool {
+	if strings.HasSuffix(strings.ToLower(target), ".json") {
+		return true
+	}
+	if info, err := os.Stat(target); err == nil && !info.IsDir() {
+		return true
+	}
+	return false
+}
+
+func (a *App) runBackupRestoreWorkspaceFile(ctx context.Context, g globalOpts, filePath string, yes bool) error {
+	if !yes {
+		return fmt.Errorf("refusing to restore native workspace from %s without --yes", filePath)
+	}
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("read workspace backup file %s: %w", filePath, err)
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &root); err != nil || root == nil {
+		return fmt.Errorf("invalid workspace backup JSON in %s", filePath)
+	}
+
+	c, _, err := a.apiClient(g, true)
+	if err != nil {
+		return err
+	}
+	res, err := c.RestoreWorkspaceBackup(ctx, json.RawMessage(raw))
+	if err != nil {
+		return err
+	}
+	if g.jsonOutput {
+		return a.writeJSON(res)
+	}
+	fmt.Fprintf(
+		a.Stdout,
+		"Restored native workspace from %s (%d task lists, %d tasks, %d calendars, %d calendar events, %d notes, %d journals, %d journal templates, %d habits, %d habit logs, %d focus sessions)\n",
+		filePath,
+		res.Restored.TaskLists,
+		res.Restored.Tasks,
+		res.Restored.Calendars,
+		res.Restored.CalendarEvents,
+		res.Restored.Notes,
+		res.Restored.JournalEntries,
+		res.Restored.JournalTemplates,
+		res.Restored.Habits,
+		res.Restored.HabitLogs,
+		res.Restored.FocusSessions,
+	)
 	return nil
 }
 

@@ -49,8 +49,16 @@ hihuu auth sessions
 hihuu auth logout
 
 # Launch interactive full-screen Terminal UI (Bubble Tea + Lipgloss)
+# Connects to /v1/realtime over WebSocket for live updates from hihuu-app
 hihuu tui                  # or: hihuu ui
 hihuu tui --tab habits     # jump directly to a tab (today|notes|habits|focus|journal)
+
+# Optional external integrations (incremental Google OAuth consent)
+hihuu integrations list
+hihuu integrations authorize google_tasks    # or: google_calendar | all
+hihuu integrations enable google_tasks
+hihuu integrations disable google_tasks
+hihuu integrations sync google_tasks
 
 # Daily dashboard & cross-search
 hihuu today
@@ -109,15 +117,17 @@ hihuu journal show 2026-12-29
 hihuu journal list --mood great
 hihuu journal templates
 
-# Raw cloud backup operations
+# Raw cloud & native workspace backup operations
 hihuu backup meta
 hihuu backup history
+hihuu backup export --output workspace.json   # export native D1 tasks/calendar
 hihuu backup pull --output backup.json
 hihuu backup validate backup.json
 hihuu backup inspect backup.json
 hihuu backup diff                       # compare cloud latest vs local store
 hihuu backup diff base.json target.json # compare two backup files
 hihuu backup push backup.json
+hihuu backup restore workspace.json --yes     # restore native workspace to D1
 hihuu backup restore <snapshot-id> --yes --sync-local
 hihuu backup delete --yes
 
