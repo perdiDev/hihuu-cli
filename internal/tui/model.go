@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -60,15 +61,20 @@ type focusTickMsg time.Time
 
 type realtimeEventMsg client.RealtimeEvent
 type realtimeConnectedMsg bool
+type realtimeSyncedMsg struct {
+	eventType string
+	err       error
+}
 
 // Options configures a TUI session.
 type Options struct {
-	Store      *store.LocalStore
-	Version    string
-	UserID     string
-	InitialTab Tab
-	Now        func() time.Time
-	Realtime   *client.RealtimeListener
+	Store          *store.LocalStore
+	Version        string
+	UserID         string
+	InitialTab     Tab
+	Now            func() time.Time
+	Realtime       *client.RealtimeListener
+	OnRealtimeSync func(ctx context.Context, eventType string) error
 }
 
 // Model is the root Bubble Tea model for hihuu-cli.
@@ -113,8 +119,9 @@ type Model struct {
 	statusErr bool
 
 	// Optional realtime WebSocket listener
-	realtime     *client.RealtimeListener
-	realtimeLive bool
+	realtime       *client.RealtimeListener
+	realtimeLive   bool
+	onRealtimeSync func(ctx context.Context, eventType string) error
 }
 
 // NewModel constructs an initialized TUI model from local store data.
@@ -164,6 +171,7 @@ func NewModel(opts Options) (Model, error) {
 		bodyInput:      bi,
 		filterInput:    fi,
 		realtime:       opts.Realtime,
+		onRealtimeSync: opts.OnRealtimeSync,
 	}
 	return m, nil
 }
@@ -217,6 +225,30 @@ func waitRealtimeConnCmd(l *client.RealtimeListener) tea.Cmd {
 	}
 }
 
+func shouldPullOnRealtimeEvent(eventType string) bool {
+	switch eventType {
+	case "notes.updated",
+		"journals.updated",
+		"journal_templates.updated",
+		"habits.updated",
+		"focus.updated",
+		"tasks.updated",
+		"calendar.updated":
+		return true
+	default:
+		return false
+	}
+}
+
+func runRealtimeSyncCmd(fn func(ctx context.Context, eventType string) error, eventType string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		err := fn(ctx, eventType)
+		return realtimeSyncedMsg{eventType: eventType, err: err}
+	}
+}
+
 // Update implements tea.Model.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -236,11 +268,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case realtimeEventMsg:
-		m.reload()
-		m.setStatus(fmt.Sprintf("Live update: %s", msg.Type), false)
+		var cmds []tea.Cmd
 		if m.realtime != nil {
-			return m, waitRealtimeEventCmd(m.realtime)
+			cmds = append(cmds, waitRealtimeEventCmd(m.realtime))
 		}
+		if m.onRealtimeSync != nil && shouldPullOnRealtimeEvent(msg.Type) {
+			m.setStatus(fmt.Sprintf("Syncing: %s...", msg.Type), false)
+			cmds = append(cmds, runRealtimeSyncCmd(m.onRealtimeSync, msg.Type))
+		} else {
+			m.reload()
+			m.setStatus(fmt.Sprintf("Live update: %s", msg.Type), false)
+		}
+		return m, tea.Batch(cmds...)
+
+	case realtimeSyncedMsg:
+		if msg.err != nil {
+			m.setStatus(fmt.Sprintf("Sync failed (%s): %v", msg.eventType, msg.err), true)
+			return m, nil
+		}
+		m.reload()
+		m.setStatus(fmt.Sprintf("Live synced: %s", msg.eventType), false)
 		return m, nil
 
 	case focusTickMsg:
