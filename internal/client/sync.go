@@ -126,6 +126,29 @@ func (c *Client) WebSocketURL() (string, error) {
 	return u.String(), nil
 }
 
+// CLIScopeUpgradeResponse represents POST /v1/auth/cli/scopes.
+type CLIScopeUpgradeResponse struct {
+	DeviceCode              string   `json:"deviceCode"`
+	UserCode                string   `json:"userCode"`
+	VerificationURL         string   `json:"verificationUrl"`
+	VerificationURLComplete string   `json:"verificationUrlComplete"`
+	Scopes                  []string `json:"scopes"`
+	ExpiresIn               int      `json:"expiresIn"`
+	Interval                int      `json:"interval"`
+}
+
+// StartCLIScopeUpgrade calls POST /v1/auth/cli/scopes to begin incremental
+// OAuth consent for Google Tasks and/or Google Calendar directly from the CLI.
+func (c *Client) StartCLIScopeUpgrade(ctx context.Context, provider string) (*CLIScopeUpgradeResponse, error) {
+	var out CLIScopeUpgradeResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/auth/cli/scopes", map[string]string{
+		"provider": strings.TrimSpace(strings.ToLower(provider)),
+	}, &out, true); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // ListIntegrations calls GET /v1/integrations.
 func (c *Client) ListIntegrations(ctx context.Context) ([]IntegrationStatus, error) {
 	var out struct {

@@ -15,6 +15,7 @@ Hihuu keeps syncing App <-> CLI and backing up data independently even when disa
 
 Usage:
   hihuu integrations [list]
+  hihuu integrations authorize <google_tasks|google_calendar|all>
   hihuu integrations enable <google_tasks|google_calendar>
   hihuu integrations disable <google_tasks|google_calendar>
   hihuu integrations sync <google_tasks|google_calendar> [--full]
@@ -32,6 +33,8 @@ Usage:
 	switch sub {
 	case "list", "status":
 		return a.runIntegrationsList(ctx, g)
+	case "authorize", "auth", "grant":
+		return a.runIntegrationsAuthorize(ctx, g, rest)
 	case "enable":
 		return a.runIntegrationsToggle(ctx, g, rest, true)
 	case "disable":
@@ -87,6 +90,58 @@ func (a *App) runIntegrationsList(ctx context.Context, g globalOpts) error {
 	return nil
 }
 
+func (a *App) runIntegrationsAuthorize(ctx context.Context, g globalOpts, args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("provider is required: google_tasks, google_calendar, or all")
+	}
+	provider := strings.TrimSpace(strings.ToLower(args[0]))
+	if provider != "google_tasks" && provider != "google_calendar" && provider != "all" {
+		return fmt.Errorf("unsupported provider %q (use google_tasks, google_calendar, or all)", provider)
+	}
+	c, _, err := a.apiClient(g, true)
+	if err != nil {
+		return err
+	}
+	started, err := c.StartCLIScopeUpgrade(ctx, provider)
+	if err != nil {
+		return err
+	}
+	if g.jsonOutput {
+		return a.writeJSON(started)
+	}
+	fmt.Fprintf(a.Stdout, "Open this URL to grant %s access:\n  %s\n", provider, started.VerificationURLComplete)
+	fmt.Fprintf(a.Stdout, "Code: %s\n", started.UserCode)
+	fmt.Fprintln(a.Stdout, "Waiting for approval...")
+
+	interval := time.Duration(started.Interval) * time.Second
+	if interval <= 0 {
+		interval = 3 * time.Second
+	}
+	deadline := time.Now().Add(time.Duration(started.ExpiresIn) * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+		poll, err := c.PollDeviceAuth(ctx, started.DeviceCode)
+		if err != nil {
+			return err
+		}
+		switch poll.Status {
+		case "pending":
+			continue
+		case "approved":
+			fmt.Fprintf(a.Stdout, "Permissions granted (%s).\n", strings.Join(poll.GrantedScopes, ", "))
+			fmt.Fprintf(a.Stdout, "You can now run: hihuu integrations enable %s\n", provider)
+			return nil
+		default:
+			return fmt.Errorf("authorization request expired; run `hihuu integrations authorize %s` again", provider)
+		}
+	}
+	return fmt.Errorf("authorization timed out")
+}
+
 func (a *App) runIntegrationsToggle(ctx context.Context, g globalOpts, args []string, enabled bool) error {
 	provider, err := validateProviderArg(args)
 	if err != nil {
@@ -98,6 +153,9 @@ func (a *App) runIntegrationsToggle(ctx context.Context, g globalOpts, args []st
 	}
 	updated, err := c.SetIntegrationEnabled(ctx, provider, enabled)
 	if err != nil {
+		if enabled && strings.Contains(err.Error(), "INSUFFICIENT_SCOPE") {
+			return fmt.Errorf("%w\nRun `hihuu integrations authorize %s` to grant Google permission first", err, provider)
+		}
 		return err
 	}
 	if g.jsonOutput {
