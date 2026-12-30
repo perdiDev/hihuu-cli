@@ -20,12 +20,25 @@ const (
 	syncStateFile = "sync_state.json"
 )
 
+// NativeCursors tracks per-domain incremental `updatedSince` unix-second
+// cursors for `hihuu sync pull --native` and TUI realtime refreshes.
+type NativeCursors struct {
+	NotesUpdatedSince            int64 `json:"notesUpdatedSince,omitempty"`
+	JournalsUpdatedSince         int64 `json:"journalsUpdatedSince,omitempty"`
+	JournalTemplatesUpdatedSince int64 `json:"journalTemplatesUpdatedSince,omitempty"`
+	HabitsUpdatedSince           int64 `json:"habitsUpdatedSince,omitempty"`
+	HabitLogsUpdatedSince        int64 `json:"habitLogsUpdatedSince,omitempty"`
+	FocusSessionsUpdatedSince    int64 `json:"focusSessionsUpdatedSince,omitempty"`
+}
+
 // SyncState tracks the last cloud backup snapshot synchronized with the local
-// working copy, enabling conflict detection on pull and push.
+// working copy, enabling conflict detection on pull and push, plus per-domain
+// incremental cursors for native backend sync.
 type SyncState struct {
-	LastSyncedSHA256 string `json:"lastSyncedSha256,omitempty"`
-	LastSyncedAt     int64  `json:"lastSyncedAt,omitempty"`
-	RemoteUpdatedAt  int64  `json:"remoteUpdatedAt,omitempty"`
+	LastSyncedSHA256 string        `json:"lastSyncedSha256,omitempty"`
+	LastSyncedAt     int64         `json:"lastSyncedAt,omitempty"`
+	RemoteUpdatedAt  int64         `json:"remoteUpdatedAt,omitempty"`
+	Native           NativeCursors `json:"native,omitempty"`
 }
 
 // LocalStore persists the working copy BackupPayload and SyncState under Dir.

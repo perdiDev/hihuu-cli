@@ -18,8 +18,8 @@ func (a *App) runSync(ctx context.Context, g globalOpts, args []string) error {
 
 Usage:
   hihuu sync status
-  hihuu sync pull [--force] [--snapshot <snapshot-id>]
-  hihuu sync push [--force]
+  hihuu sync pull [--force] [--snapshot <snapshot-id>] [--native]
+  hihuu sync push [--force] [--native]
 `)
 		return nil
 	}
@@ -183,8 +183,10 @@ func (a *App) runSyncPull(ctx context.Context, g globalOpts, args []string) erro
 	fs := flag.NewFlagSet("sync pull", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var force bool
+	var native bool
 	var snapshotID string
 	fs.BoolVar(&force, "force", false, "Overwrite uncommitted local changes")
+	fs.BoolVar(&native, "native", false, "Pull native encrypted notes, journals, habits, habit logs, and focus sessions instead of backup snapshot")
 	fs.StringVar(&snapshotID, "snapshot", "", "Pull a specific snapshot ID instead of latest")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -196,6 +198,51 @@ func (a *App) runSyncPull(ctx context.Context, g globalOpts, args []string) erro
 	ds, err := a.dataStore()
 	if err != nil {
 		return err
+	}
+	if native {
+		c, _, err := a.apiClient(g, true)
+		if err != nil {
+			return err
+		}
+		nres, err := syncNotesAndJournalsPull(ctx, c, ds, a.now().UTC())
+		if err != nil {
+			return err
+		}
+		tres, err := syncJournalTemplatesPull(ctx, c, ds, a.now().UTC())
+		if err != nil {
+			return err
+		}
+		hres, err := syncHabitsAndLogsPull(ctx, c, ds, a.now().UTC())
+		if err != nil {
+			return err
+		}
+		fres, err := syncFocusSessionsPull(ctx, c, ds, a.now().UTC())
+		if err != nil {
+			return err
+		}
+		if g.jsonOutput {
+			return a.writeJSON(map[string]any{
+				"action":                   "pull_native",
+				"notesPulled":              nres.NotesPulled,
+				"notesDeleted":             nres.NotesDeleted,
+				"journalsPulled":           nres.JournalsPulled,
+				"journalsDeleted":          nres.JournalsDeleted,
+				"journalTemplatesPulled":   tres.TemplatesPulled,
+				"journalTemplatesDeleted":  tres.TemplatesDeleted,
+				"habitsPulled":             hres.HabitsPulled,
+				"habitsDeleted":            hres.HabitsDeleted,
+				"logsPulled":               hres.LogsPulled,
+				"logsDeleted":              hres.LogsDeleted,
+				"focusSessionsPulled":      fres.SessionsPulled,
+				"focusSessionsDeleted":     fres.SessionsDeleted,
+			})
+		}
+		fmt.Fprintf(a.Stdout, "Pulled native workspace (%d notes, %d deleted; %d journals, %d deleted; %d templates, %d deleted; %d habits, %d deleted; %d habit logs, %d deleted; %d focus sessions, %d deleted)\n",
+			nres.NotesPulled, nres.NotesDeleted, nres.JournalsPulled, nres.JournalsDeleted,
+			tres.TemplatesPulled, tres.TemplatesDeleted,
+			hres.HabitsPulled, hres.HabitsDeleted, hres.LogsPulled, hres.LogsDeleted,
+			fres.SessionsPulled, fres.SessionsDeleted)
+		return nil
 	}
 	dirty, _, _, err := ds.IsDirty()
 	if err != nil {
@@ -264,7 +311,9 @@ func (a *App) runSyncPush(ctx context.Context, g globalOpts, args []string) erro
 	fs := flag.NewFlagSet("sync push", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var force bool
+	var native bool
 	fs.BoolVar(&force, "force", false, "Overwrite remote backup even if it changed since last sync")
+	fs.BoolVar(&native, "native", false, "Push local notes, journals, habits, habit logs, and focus sessions to encrypted backend endpoints")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -287,6 +336,42 @@ func (a *App) runSyncPush(ctx context.Context, g globalOpts, args []string) erro
 	payload, err := model.ParseBackup(raw)
 	if err != nil {
 		return fmt.Errorf("local store failed validation: %w", err)
+	}
+	if native {
+		c, _, err := a.apiClient(g, true)
+		if err != nil {
+			return err
+		}
+		nres, err := syncNotesAndJournalsPush(ctx, c, payload)
+		if err != nil {
+			return err
+		}
+		tres, err := syncJournalTemplatesPush(ctx, c, payload)
+		if err != nil {
+			return err
+		}
+		hres, err := syncHabitsAndLogsPush(ctx, c, payload)
+		if err != nil {
+			return err
+		}
+		fres, err := syncFocusSessionsPush(ctx, c, payload)
+		if err != nil {
+			return err
+		}
+		if g.jsonOutput {
+			return a.writeJSON(map[string]any{
+				"action":                  "push_native",
+				"notesPushed":             nres.NotesPushed,
+				"journalsPushed":          nres.JournalsPushed,
+				"journalTemplatesPushed":  tres.TemplatesPushed,
+				"habitsPushed":            hres.HabitsPushed,
+				"logsPushed":              hres.LogsPushed,
+				"focusSessionsPushed":     fres.SessionsPushed,
+			})
+		}
+		fmt.Fprintf(a.Stdout, "Pushed native workspace (%d notes, %d journals, %d templates, %d habits, %d habit logs, %d focus sessions)\n",
+			nres.NotesPushed, nres.JournalsPushed, tres.TemplatesPushed, hres.HabitsPushed, hres.LogsPushed, fres.SessionsPushed)
+		return nil
 	}
 	st, err := ds.LoadSyncState()
 	if err != nil {

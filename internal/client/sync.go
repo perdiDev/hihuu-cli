@@ -252,3 +252,40 @@ func (c *Client) ListBackendCalendarEvents(ctx context.Context, calendarID, time
 	}
 	return out.Events, nil
 }
+
+// WorkspaceRestoreResult reports counts returned by POST /v1/backups/workspace/restore.
+type WorkspaceRestoreResult struct {
+	OK       bool `json:"ok"`
+	Restored struct {
+		TaskLists        int `json:"taskLists"`
+		Tasks            int `json:"tasks"`
+		Calendars        int `json:"calendars"`
+		CalendarEvents   int `json:"calendarEvents"`
+		Notes            int `json:"notes"`
+		JournalEntries   int `json:"journalEntries"`
+		JournalTemplates int `json:"journalTemplates"`
+		Habits           int `json:"habits"`
+		HabitLogs        int `json:"habitLogs"`
+		FocusSessions    int `json:"focusSessions"`
+	} `json:"restored"`
+}
+
+// ExportWorkspaceBackup calls GET /v1/backups/workspace and returns the raw
+// JSON export of native Hihuu workspace entities stored in D1.
+func (c *Client) ExportWorkspaceBackup(ctx context.Context) (json.RawMessage, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/backups/workspace", nil, &raw, true); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// RestoreWorkspaceBackup calls POST /v1/backups/workspace/restore with raw JSON
+// (either a direct workspace export object or a full backup containing a "workspace" field).
+func (c *Client) RestoreWorkspaceBackup(ctx context.Context, payload json.RawMessage) (*WorkspaceRestoreResult, error) {
+	var out WorkspaceRestoreResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/backups/workspace/restore", payload, &out, true); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
