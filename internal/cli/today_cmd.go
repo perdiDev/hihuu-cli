@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/perdidev/hihuu-cli/internal/gcal"
 	"github.com/perdidev/hihuu-cli/internal/model"
 	"github.com/perdidev/hihuu-cli/internal/store"
 )
@@ -33,14 +35,40 @@ type todayReport struct {
 	FocusWeekMin    int                 `json:"focusWeekMinutes"`
 	JournalToday    *model.JournalEntry `json:"journalToday,omitempty"`
 	PinnedNotes     []model.Note        `json:"pinnedNotes"`
+	TodosPending    int                 `json:"todosPending"`
+	TodosOverdue    int                 `json:"todosOverdue"`
+	TodosDueToday   int                 `json:"todosDueToday"`
+	Todos           []model.TaskItem    `json:"todos,omitempty"`
+	Events          []gcal.Event        `json:"events,omitempty"`
 	LocalSyncDirty  bool                `json:"localSyncDirty"`
 }
 
-func (a *App) runToday(g globalOpts, args []string) error {
+func (a *App) runToday(ctx context.Context, g globalOpts, args []string) error {
 	fs := flag.NewFlagSet("today", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
+	fs.Usage = func() {
+		a.printHelp(helpSpec{
+			Command: "hihuu today",
+			Summary: "Daily summary of habits, todos, focus sessions, journal, and pinned notes.",
+			Usage:   "hihuu today [flags]",
+			Flags: []helpItem{
+				{"--date <YYYY-MM-DD>", "Target date (default: today)"},
+				{"--no-todos", "Skip fetching live Google Tasks summary"},
+				{"--no-cal", "Skip fetching live Google Calendar agenda"},
+			},
+			Examples: []string{
+				"hihuu today",
+				"hihuu today --date 2026-12-31",
+				"hihuu today --no-todos",
+				"hihuu --json today",
+			},
+		})
+	}
 	var dateKey string
+	var noTodos, noCal bool
 	fs.StringVar(&dateKey, "date", "", "Target date (YYYY-MM-DD, default today)")
+	fs.BoolVar(&noTodos, "no-todos", false, "Skip fetching live Google Tasks summary")
+	fs.BoolVar(&noCal, "no-cal", false, "Skip fetching live Google Calendar agenda")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -157,6 +185,61 @@ func (a *App) runToday(g globalOpts, args []string) error {
 		rep.PinnedNotes = rep.PinnedNotes[:5]
 	}
 
+	// Best-effort Google Tasks summary when authenticated
+	if !noTodos && a.hasSessionCredentials() {
+		todoCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if tc, err := a.tasksClient(todoCtx, g); err == nil {
+			if lists, err := tc.ListTaskLists(todoCtx); err == nil && len(lists) > 0 {
+				if items, err := tc.ListTasks(todoCtx, lists[0].ID, false); err == nil {
+					flat := flattenTaskItems(items)
+					var pending []model.TaskItem
+					for _, td := range flat {
+						if td.IsCompleted {
+							continue
+						}
+						pending = append(pending, td)
+						if td.Due != "" {
+							if td.Due < dateKey {
+								rep.TodosOverdue++
+							} else if td.Due == dateKey {
+								rep.TodosDueToday++
+							}
+						}
+					}
+					slices.SortFunc(pending, func(x, y model.TaskItem) int {
+						if x.Priority.SortWeight() != y.Priority.SortWeight() {
+							if x.Priority.SortWeight() < y.Priority.SortWeight() {
+								return -1
+							}
+							return 1
+						}
+						return strings.Compare(strings.ToLower(x.Title), strings.ToLower(y.Title))
+					})
+					rep.TodosPending = len(pending)
+					if len(pending) > 5 {
+						TODO_CAP := 5
+						rep.Todos = pending[:TODO_CAP]
+					} else {
+						rep.Todos = pending
+					}
+				}
+			}
+		}
+		cancel()
+	}
+
+	// Best-effort Google Calendar agenda when authenticated
+	if !noCal && a.hasSessionCredentials() {
+		calCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if cc, err := a.calendarClient(calCtx, g); err == nil {
+			startDay := time.Date(targetTime.Year(), targetTime.Month(), targetTime.Day(), 0, 0, 0, 0, targetTime.Location())
+			if evs, err := cc.ListEvents(calCtx, "primary", startDay, startDay.AddDate(0, 0, 1)); err == nil {
+				rep.Events = evs
+			}
+		}
+		cancel()
+	}
+
 	if g.jsonOutput {
 		return a.writeJSON(rep)
 	}
@@ -184,6 +267,39 @@ func (a *App) runToday(g globalOpts, args []string) error {
 				truncate(h.Title, 24),
 				uiStyleMuted.Render(fmt.Sprintf("(%s, streak %d)", prog, h.CurrentStreak)),
 			))
+		}
+	}
+
+	// Todos section (when available)
+	if rep.TodosPending > 0 {
+		header := fmt.Sprintf("Todos  (%d pending)", rep.TodosPending)
+		if rep.TodosOverdue > 0 {
+			header += "  " + uiStyleDanger.Render(fmt.Sprintf("%d overdue", rep.TodosOverdue))
+		}
+		if rep.TodosDueToday > 0 {
+			header += "  " + uiStyleWarn.Render(fmt.Sprintf("%d due today", rep.TodosDueToday))
+		}
+		sections = append(sections, "", uiStyleSection.Render(header))
+		for _, td := range rep.Todos {
+			prio := ""
+			if tag := td.Priority.Tag(); tag != "" {
+				prio = uiStyleWarn.Render(tag) + " "
+			}
+			due := ""
+			if td.Due != "" {
+				due = "  " + formatDueStyled(td.Due, td.DueTime, dateKey, false)
+			}
+			sections = append(sections, fmt.Sprintf("  %s %s%s%s", uiStyleMuted.Render("○"), prio, truncate(td.Title, 42), due))
+		}
+	}
+
+	// Calendar Agenda section (when available)
+	if len(rep.Events) > 0 {
+		sections = append(sections, "", uiStyleSection.Render(fmt.Sprintf("Agenda  (%d events)", len(rep.Events))))
+		limit := min(5, len(rep.Events))
+		for i := 0; i < limit; i++ {
+			ev := rep.Events[i]
+			sections = append(sections, fmt.Sprintf("  %s  %s", formatEventTimeRange(ev, targetTime.Location()), truncate(ev.Summary, 44)))
 		}
 	}
 

@@ -10,16 +10,24 @@ import (
 
 func (a *App) runIntegrations(ctx context.Context, g globalOpts, args []string) error {
 	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprint(a.Stderr, `Manage optional external integrations (Google Tasks & Google Calendar).
-Hihuu keeps syncing App <-> CLI and backing up data independently even when disabled.
-
-Usage:
-  hihuu integrations [list]
-  hihuu integrations authorize <google_tasks|google_calendar|all>
-  hihuu integrations enable <google_tasks|google_calendar>
-  hihuu integrations disable <google_tasks|google_calendar>
-  hihuu integrations sync <google_tasks|google_calendar> [--full]
-`)
+		a.printHelp(helpSpec{
+			Command: "integrations",
+			Summary: "Manage optional Google Tasks & Google Calendar integrations.",
+			Usage:   "hihuu integrations <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"list", "Show integration status (default if omitted)"},
+						{"authorize <target>", "Grant OAuth scopes (google_tasks|google_calendar|all)"},
+						{"enable <target>", "Enable an integration"},
+						{"disable <target>", "Disable an integration"},
+						{"sync <target>", "Trigger integration sync [--full]"},
+					},
+				},
+			},
+			FooterHint: `Run "hihuu integrations <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 

@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
@@ -17,17 +16,31 @@ import (
 
 func (a *App) runAuth(ctx context.Context, g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Authenticate and manage Hihuu sessions.
-
-Usage:
-  hihuu auth login [--device] [--no-browser] [--port <port>] [--direct-google] [--token <hhu_token>]
-  hihuu auth status
-  hihuu auth profile [--nickname <name>] [--clear-nickname]
-  hihuu auth google-token [--scopes s1,s2] [--force-refresh]
-  hihuu auth sessions
-  hihuu auth revoke <session-id>
-  hihuu auth logout [--all-devices] [--revoke-google]
-`)
+		a.printHelp(helpSpec{
+			Command: "auth",
+			Summary: "Authenticate and manage Hihuu sessions.",
+			Usage:   "hihuu auth <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"login", "Sign in via browser, device code, or session token"},
+						{"status", "Check current login and Google connection status"},
+						{"profile", "View or update your profile nickname"},
+						{"google-token", "Inspect or refresh Google OAuth access token"},
+						{"sessions", "List active sessions across devices"},
+						{"revoke <id>", "Revoke a specific session by ID"},
+						{"logout", "Sign out of this device or --all-devices"},
+					},
+				},
+			},
+			Examples: []string{
+				"hihuu auth login",
+				"hihuu auth login --device",
+				"hihuu auth status",
+			},
+			FooterHint: `Run "hihuu auth <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 
@@ -146,7 +159,7 @@ func (a *App) runAuthLogin(ctx context.Context, g globalOpts, args []string) err
 		if err != nil {
 			return err
 		}
-		return a.saveAndPrintCLISession(g, authRes.SessionToken, authRes.Session, authRes.User, authRes.GrantedScopes)
+		return a.saveAndPrintCLISession(ctx, g, authRes.SessionToken, authRes.Session, authRes.User, authRes.GrantedScopes)
 	}
 
 	// Legacy direct Google OAuth loopback flow (--direct-google).
@@ -178,7 +191,7 @@ func (a *App) runAuthLogin(ctx context.Context, g globalOpts, args []string) err
 	if err != nil {
 		return err
 	}
-	return a.saveAndPrintCLISession(g, authRes.SessionToken, authRes.Session, authRes.User, authRes.GrantedScopes)
+	return a.saveAndPrintCLISession(ctx, g, authRes.SessionToken, authRes.Session, authRes.User, authRes.GrantedScopes)
 }
 
 func (a *App) loginWithDeviceCode(ctx context.Context, g globalOpts, c interface {
@@ -233,7 +246,7 @@ func (a *App) loginWithDeviceCode(ctx context.Context, g globalOpts, c interface
 			case "pending":
 				continue
 			case "approved":
-				return a.saveAndPrintCLISession(g, poll.SessionToken, poll.Session, poll.User, poll.GrantedScopes)
+				return a.saveAndPrintCLISession(ctx, g, poll.SessionToken, poll.Session, poll.User, poll.GrantedScopes)
 			default:
 				return errors.New("device code expired or invalid: please run `hihuu auth login --device` again")
 			}
@@ -242,6 +255,7 @@ func (a *App) loginWithDeviceCode(ctx context.Context, g globalOpts, c interface
 }
 
 func (a *App) saveAndPrintCLISession(
+	ctx context.Context,
 	g globalOpts,
 	sessionToken string,
 	session model.SessionInfo,
@@ -278,6 +292,15 @@ func (a *App) saveAndPrintCLISession(
 	}
 	body := lipgloss.JoinVertical(lipgloss.Left, renderKV(rows), "", renderHintBox("Next steps", hints, uiSuccess))
 	fmt.Fprintln(a.Stdout, renderCard("Signed In", renderBadge("ACTIVE", uiSuccess), body, uiSuccess))
+	if a.isInteractive(g) {
+		if ds, err := a.dataStore(); err == nil && ds.Exists() {
+			if p, err := ds.Load(); err == nil && localPayloadHasData(p) {
+				if recErr := a.reconcilePostLoginSync(ctx, g, ds); recErr != nil && !errors.Is(recErr, ErrPromptCanceled) {
+					fmt.Fprintln(a.Stderr, FormatError(recErr))
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -442,21 +465,31 @@ func (a *App) runAuthSessions(ctx context.Context, g globalOpts) error {
 	if g.jsonOutput {
 		return a.writeJSON(sessions)
 	}
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, uiStyleSection.Render("ID\tCLIENT\tDEVICE\tLAST USED\tEXPIRES\tSTATUS"))
+	if len(sessions) == 0 {
+		fmt.Fprintln(a.Stdout, uiStyleMuted.Render("No active sessions found."))
+		return nil
+	}
+	rows := make([][]string, 0, len(sessions))
 	for _, s := range sessions {
-		dev := "-"
+		dev := uiStyleMuted.Render("-")
 		if s.DeviceName != nil && strings.TrimSpace(*s.DeviceName) != "" {
 			dev = *s.DeviceName
 		}
-		cur := ""
+		cur := uiStyleMuted.Render("active")
 		if s.IsCurrent {
 			cur = uiStyleSuccess.Render("● current")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			s.ID, s.ClientType, dev, formatUnix(s.LastUsedAt), formatUnix(s.ExpiresAt), cur)
+		rows = append(rows, []string{
+			uiStyleMuted.Render(s.ID),
+			string(s.ClientType),
+			dev,
+			formatUnix(s.LastUsedAt),
+			formatUnix(s.ExpiresAt),
+			cur,
+		})
 	}
-	return tw.Flush()
+	fmt.Fprintln(a.Stdout, renderStyledTable([]string{"ID", "CLIENT", "DEVICE", "LAST USED", "EXPIRES", "STATUS"}, rows))
+	return nil
 }
 
 func (a *App) runAuthRevoke(ctx context.Context, g globalOpts, args []string) error {

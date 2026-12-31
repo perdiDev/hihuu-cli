@@ -13,19 +13,26 @@ import (
 )
 
 // Shared Hihuu CLI visual theme matching internal/tui.
+// noColorEnabled reports whether the NO_COLOR standard (no-color.org) is active.
+func noColorEnabled() bool {
+	_, ok := os.LookupEnv("NO_COLOR")
+	return ok && strings.TrimSpace(os.Getenv("NO_COLOR")) != ""
+}
+
 var (
-	uiPrimary = lipgloss.Color("#8B5CF6") // violet
-	uiAccent  = lipgloss.Color("#38BDF8") // sky
-	uiSuccess = lipgloss.Color("#10B981") // emerald
-	uiWarn    = lipgloss.Color("#F59E0B") // amber
-	uiDanger  = lipgloss.Color("#EF4444") // rose
-	uiMuted   = lipgloss.Color("#64748B") // slate
-	uiText    = lipgloss.Color("#F8FAFC")
-	uiSubtle  = lipgloss.Color("#334155")
+	uiPrimary = lipgloss.AdaptiveColor{Light: "#6D28D9", Dark: "#8B5CF6"} // violet
+	uiAccent  = lipgloss.AdaptiveColor{Light: "#0284C7", Dark: "#38BDF8"} // sky
+	uiSuccess = lipgloss.AdaptiveColor{Light: "#059669", Dark: "#10B981"} // emerald
+	uiWarn    = lipgloss.AdaptiveColor{Light: "#D97706", Dark: "#F59E0B"} // amber
+	uiDanger  = lipgloss.AdaptiveColor{Light: "#DC2626", Dark: "#EF4444"} // rose
+	uiMuted   = lipgloss.AdaptiveColor{Light: "#475569", Dark: "#64748B"} // slate
+	uiText    = lipgloss.AdaptiveColor{Light: "#0F172A", Dark: "#F8FAFC"}
+	uiOnFill  = lipgloss.Color("#F8FAFC")
+	uiSubtle  = lipgloss.AdaptiveColor{Light: "#CBD5E1", Dark: "#334155"}
 
 	uiStyleBrand = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(uiText).
+			Foreground(uiOnFill).
 			Background(uiPrimary).
 			Padding(0, 1)
 
@@ -64,7 +71,7 @@ var (
 
 	uiStyleCodeBox = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(uiText).
+			Foreground(uiOnFill).
 			Background(uiPrimary).
 			Padding(0, 2)
 )
@@ -91,10 +98,10 @@ func IsAlreadyRendered(err error) bool {
 	return errors.As(err, &target)
 }
 
-func renderBadge(label string, color lipgloss.Color) string {
+func renderBadge(label string, color lipgloss.TerminalColor) string {
 	return lipgloss.NewStyle().
 		Bold(true).
-		Foreground(uiText).
+		Foreground(uiOnFill).
 		Background(color).
 		Padding(0, 1).
 		Render(label)
@@ -123,8 +130,8 @@ func cardContentWidth() int {
 	return cardTotalWidth() - 6
 }
 
-func renderCard(title, badge, body string, borderColor lipgloss.Color) string {
-	if borderColor == "" {
+func renderCard(title, badge, body string, borderColor lipgloss.TerminalColor) string {
+	if borderColor == nil {
 		borderColor = uiSubtle
 	}
 	headerParts := []string{uiStyleBrand.Render("HIHUU")}
@@ -179,11 +186,11 @@ func renderKV(rows [][2]string) string {
 	return strings.Join(lines, "\n")
 }
 
-func renderHintBox(title string, hints []string, borderColor lipgloss.Color) string {
+func renderHintBox(title string, hints []string, borderColor lipgloss.TerminalColor) string {
 	if len(hints) == 0 {
 		return ""
 	}
-	if borderColor == "" {
+	if borderColor == nil {
 		borderColor = uiWarn
 	}
 	maxText := cardContentWidth() - 6
@@ -232,7 +239,7 @@ func friendlyNetworkError(apiURL string, err error) string {
 	}
 }
 
-func renderChecklistItem(icon string, color lipgloss.Color, label, detail string) string {
+func renderChecklistItem(icon string, color lipgloss.TerminalColor, label, detail string) string {
 	i := lipgloss.NewStyle().Bold(true).Foreground(color).Render(icon)
 	if strings.TrimSpace(detail) == "" {
 		return fmt.Sprintf("%s %s", i, uiStyleValue.Render(label))
@@ -377,7 +384,6 @@ func FormatError(err error) string {
 		hints = []string{
 			"Check your internet connection and verify the backend is running",
 			"Inspect your API URL with " + formatCommand("hihuu config show"),
-			"Update the URL with " + formatCommand("hihuu config set --api-url <url>"),
 			"Retry diagnostics with " + formatCommand("hihuu health"),
 		}
 	case strings.Contains(strings.ToLower(msg), "local store does not exist"):
@@ -406,4 +412,107 @@ func FormatError(err error) string {
 		borderColor = uiWarn
 	}
 	return renderCard(title, badge, lipgloss.JoinVertical(lipgloss.Left, parts...), borderColor) + "\n"
+}
+
+// renderStyledTable renders an ANSI-aware Lipgloss table with aligned columns and a header divider.
+func renderStyledTable(headers []string, rows [][]string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	widths := make([]int, len(headers))
+	for i, h := range headers {
+		widths[i] = lipgloss.Width(h)
+	}
+	for _, row := range rows {
+		for i := 0; i < len(headers) && i < len(row); i++ {
+			if w := lipgloss.Width(row[i]); w > widths[i] {
+				widths[i] = w
+			}
+		}
+	}
+
+	var b strings.Builder
+	// Header row
+	for i, h := range headers {
+		cell := uiStyleSection.Render(h)
+		b.WriteString(cell)
+		if i < len(headers)-1 {
+			pad := widths[i] - lipgloss.Width(h) + 2
+			if pad < 2 {
+				pad = 2
+			}
+			b.WriteString(strings.Repeat(" ", pad))
+		}
+	}
+	b.WriteByte('\n')
+
+	// Subtle divider
+	divStyle := lipgloss.NewStyle().Foreground(uiSubtle)
+	for i, w := range widths {
+		if w < 1 {
+			w = 1
+		}
+		b.WriteString(divStyle.Render(strings.Repeat("─", w)))
+		if i < len(widths)-1 {
+			b.WriteString("  ")
+		}
+	}
+	b.WriteByte('\n')
+
+	// Data rows
+	for _, row := range rows {
+		for i := 0; i < len(headers); i++ {
+			val := ""
+			if i < len(row) {
+				val = row[i]
+			}
+			b.WriteString(val)
+			if i < len(headers)-1 {
+				pad := widths[i] - lipgloss.Width(val) + 2
+				if pad < 2 {
+					pad = 2
+				}
+				b.WriteString(strings.Repeat(" ", pad))
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func formatMoodStyled(mood model.JournalMood) string {
+	switch mood {
+	case model.JournalMoodGreat:
+		return uiStyleSuccess.Render("great")
+	case model.JournalMoodGood:
+		return uiStyleCmd.Render("good")
+	case model.JournalMoodNeutral:
+		return uiStyleMuted.Render("neutral")
+	case model.JournalMoodLow:
+		return uiStyleWarn.Render("low")
+	case model.JournalMoodStressed:
+		return uiStyleDanger.Render("stressed")
+	default:
+		return uiStyleMuted.Render("-")
+	}
+}
+
+func formatDueStyled(due, dueTime, todayKey string, completed bool) string {
+	if strings.TrimSpace(due) == "" {
+		return ""
+	}
+	label := due
+	if strings.TrimSpace(dueTime) != "" {
+		label += " " + dueTime
+	}
+	if completed {
+		return uiStyleMuted.Render(label)
+	}
+	if todayKey != "" && due < todayKey {
+		return uiStyleDanger.Render(label + " (overdue)")
+	}
+	if todayKey != "" && due == todayKey {
+		return uiStyleWarn.Render(label + " (today)")
+	}
+	return uiStyleMuted.Render(label)
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/perdidev/hihuu-cli/internal/model"
 	"github.com/perdidev/hihuu-cli/internal/store"
@@ -14,16 +13,31 @@ import (
 
 func (a *App) runJournal(g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Write and browse local Hihuu journal entries and templates.
-
-Usage:
-  hihuu journal list [--limit 20] [--mood <mood>] [--tag <tag>] [--trashed]
-  hihuu journal show <id-or-YYYY-MM-DD>
-  hihuu journal today [--title <t>] [--content <c>] [--mood <mood>] [--tags a,b] [--template <id-or-name>] [--editor]
-  hihuu journal add [--date YYYY-MM-DD] [--title <t>] [--content <c>] [--mood <mood>] [--tags a,b] [--template <id-or-name>] [--color <c>] [--editor]
-  hihuu journal delete <id> [--permanent]
-  hihuu journal templates
-`)
+		a.printHelp(helpSpec{
+			Command: "journal",
+			Summary: "Write and browse local Hihuu journal entries and templates.",
+			Usage:   "hihuu journal <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"list", "Browse recent journal entries (alias: ls)"},
+						{"show <id|date>", "Read a journal entry by ID or YYYY-MM-DD (alias: get)"},
+						{"today", "Create or update today's journal entry"},
+						{"add", "Add a journal entry for any date (alias: new)"},
+						{"delete <id>", "Move entry to trash, or --permanent to delete (alias: rm)"},
+						{"restore [id|date]", "Restore a trashed journal entry (interactive picker if omitted)"},
+						{"templates", "List available journal templates"},
+					},
+				},
+			},
+			Examples: []string{
+				"hihuu journal today --editor",
+				"hihuu journal list --mood good",
+				"hihuu journal show 2026-12-31",
+			},
+			FooterHint: `Run "hihuu journal <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 
@@ -38,6 +52,8 @@ Usage:
 		return a.runJournalAdd(g, args[1:])
 	case "delete", "rm":
 		return a.runJournalDelete(g, args[1:])
+	case "restore":
+		return a.runJournalRestore(g, args[1:])
 	case "templates":
 		return a.runJournalTemplates(g)
 	default:
@@ -163,8 +179,7 @@ func (a *App) runJournalList(g globalOpts, args []string) error {
 		return nil
 	}
 
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tDATE\tMOOD\tTITLE\tTAGS")
+	rows := make([][]string, 0, len(filtered))
 	for _, j := range filtered {
 		title := strings.TrimSpace(j.Title)
 		if title == "" {
@@ -173,10 +188,16 @@ func (a *App) runJournalList(g globalOpts, args []string) error {
 		if title == "" {
 			title = "(untitled)"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-			store.ShortID(j.ID), j.DateKey, j.Mood, truncate(title, 42), strings.Join(j.Tags.Value, ","))
+		rows = append(rows, []string{
+			uiStyleMuted.Render(store.ShortID(j.ID)),
+			uiStyleCmd.Render(j.DateKey),
+			formatMoodStyled(j.Mood),
+			uiStyleValue.Render(truncate(title, 42)),
+			formatTagsStyled(j.Tags.Value),
+		})
 	}
-	return tw.Flush()
+	fmt.Fprint(a.Stdout, renderStyledTable([]string{"ID", "DATE", "MOOD", "TITLE", "TAGS"}, rows))
+	return nil
 }
 
 func (a *App) printJournalEntry(j model.JournalEntry) {
@@ -209,10 +230,9 @@ func (a *App) printJournalEntry(j model.JournalEntry) {
 }
 
 func (a *App) runJournalShow(g globalOpts, args []string) error {
-	if len(args) != 1 {
+	if len(args) > 1 || (len(args) == 0 && !a.isInteractive(g)) {
 		return errors.New("usage: hihuu journal show <id-or-YYYY-MM-DD>")
 	}
-	q := strings.TrimSpace(args[0])
 
 	ds, err := a.dataStore()
 	if err != nil {
@@ -222,11 +242,23 @@ func (a *App) runJournalShow(g globalOpts, args []string) error {
 	if err != nil {
 		return err
 	}
+	q := ""
+	if len(args) == 1 {
+		q = strings.TrimSpace(args[0])
+	} else {
+		q, err = a.pickJournalID(p.Journals, "Select journal entry to read", func(j model.JournalEntry) bool { return !bool(j.IsTrashed) })
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+	}
 
 	if model.ValidDateKey(q) {
 		var matches []model.JournalEntry
 		for _, j := range p.Journals {
-			if !j.IsTrashed && j.DateKey == q {
+			if !bool(j.IsTrashed) && j.DateKey == q {
 				matches = append(matches, j)
 			}
 		}
@@ -280,6 +312,12 @@ func (a *App) runJournalToday(g globalOpts, args []string) error {
 
 	setFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	if !setFlags["content"] && !useEditor {
+		if piped, ok := a.readPipedStdin(); ok {
+			content = piped
+			setFlags["content"] = true
+		}
+	}
 	hasEdits := setFlags["title"] || setFlags["content"] || setFlags["mood"] || setFlags["tags"] || setFlags["template"] || useEditor
 
 	now := a.now()
@@ -296,7 +334,7 @@ func (a *App) runJournalToday(g globalOpts, args []string) error {
 
 	existingIdx := -1
 	for i := range p.Journals {
-		if !p.Journals[i].IsTrashed && p.Journals[i].DateKey == todayKey {
+		if !bool(p.Journals[i].IsTrashed) && p.Journals[i].DateKey == todayKey {
 			existingIdx = i
 			break
 		}
@@ -506,19 +544,22 @@ func (a *App) runJournalAdd(g globalOpts, args []string) error {
 }
 
 func (a *App) runJournalDelete(g globalOpts, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: hihuu journal delete <id> [--permanent]")
-	}
-	idQuery := args[0]
+	idQuery, flagArgs := splitLeadingID(args)
 	fs := flag.NewFlagSet("journal delete", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var permanent bool
 	fs.BoolVar(&permanent, "permanent", false, "Permanently remove entry instead of moving to trash")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+	if idQuery == "" && fs.NArg() > 0 {
+		idQuery = fs.Arg(0)
+	}
+	if idQuery == "" && !a.isInteractive(g) {
+		return errors.New("usage: hihuu journal delete <id> [--permanent]")
 	}
 
 	ds, err := a.dataStore()
@@ -528,6 +569,17 @@ func (a *App) runJournalDelete(g globalOpts, args []string) error {
 	p, err := ds.Load()
 	if err != nil {
 		return err
+	}
+	if idQuery == "" {
+		idQuery, err = a.pickJournalID(p.Journals, "Select journal entry to delete", func(j model.JournalEntry) bool {
+			return permanent || !bool(j.IsTrashed)
+		})
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
 	}
 	idx, err := findJournalIndex(p.Journals, idQuery)
 	if err != nil {
@@ -573,11 +625,92 @@ func (a *App) runJournalTemplates(g globalOpts) error {
 		fmt.Fprintln(a.Stdout, "No journal templates found.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tSECTIONS\tTAGS")
+	rows := make([][]string, 0, len(p.JournalTemplates))
 	for _, t := range p.JournalTemplates {
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n",
-			store.ShortID(t.ID), t.Name, len(t.Sections.Value), strings.Join(t.DefaultTags.Value, ","))
+		rows = append(rows, []string{
+			uiStyleMuted.Render(store.ShortID(t.ID)),
+			uiStyleTitle.Render(t.Name),
+			uiStyleValue.Render(fmt.Sprintf("%d", len(t.Sections.Value))),
+			formatTagsStyled(t.DefaultTags.Value),
+		})
 	}
-	return tw.Flush()
+	fmt.Fprint(a.Stdout, renderStyledTable([]string{"ID", "NAME", "SECTIONS", "TAGS"}, rows))
+	return nil
+}
+
+func (a *App) runJournalRestore(g globalOpts, args []string) error {
+	idQuery, flagArgs := splitLeadingID(args)
+	fs := flag.NewFlagSet("journal restore", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	if err := fs.Parse(flagArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if idQuery == "" && fs.NArg() > 0 {
+		idQuery = fs.Arg(0)
+	}
+
+	ds, err := a.dataStore()
+	if err != nil {
+		return err
+	}
+	p, err := ds.Load()
+	if err != nil {
+		return err
+	}
+
+	if idQuery == "" {
+		if !a.isInteractive(g) {
+			return errors.New("usage: hihuu journal restore <id|YYYY-MM-DD>")
+		}
+		var opts []selectOption
+		for _, j := range p.Journals {
+			if !bool(j.IsTrashed) {
+				continue
+			}
+			lbl := j.DateKey
+			if strings.TrimSpace(j.Title) != "" {
+				lbl += " — " + j.Title
+			}
+			opts = append(opts, selectOption{
+				Value:       j.ID,
+				Label:       lbl,
+				Description: store.ShortID(j.ID),
+			})
+		}
+		if len(opts) == 0 {
+			fmt.Fprintln(a.Stdout, uiStyleMuted.Render("Trash is empty — no trashed journal entries to restore."))
+			return nil
+		}
+		picked, err := a.promptSelect("Restore trashed journal entry", opts)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+		idQuery = picked
+	}
+
+	idx, err := findJournalIndex(p.Journals, idQuery)
+	if err != nil {
+		return err
+	}
+	if !bool(p.Journals[idx].IsTrashed) {
+		fmt.Fprintf(a.Stdout, "Journal entry %s is not in trash.\n", store.ShortID(p.Journals[idx].ID))
+		return nil
+	}
+	now := a.now().UTC()
+	p.Journals[idx].IsTrashed = false
+	p.Journals[idx].UpdatedAt = model.FlexTime{Time: now}
+	if _, _, err := ds.Save(p, now); err != nil {
+		return err
+	}
+	if g.jsonOutput {
+		return a.writeJSON(p.Journals[idx])
+	}
+	fmt.Fprintf(a.Stdout, "Restored journal %s (%s).\n", store.ShortID(p.Journals[idx].ID), p.Journals[idx].DateKey)
+	return nil
 }

@@ -6,10 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/perdidev/hihuu-cli/internal/gtasks"
 	"github.com/perdidev/hihuu-cli/internal/model"
+	"github.com/perdidev/hihuu-cli/internal/store"
 )
 
 func (a *App) tasksClient(ctx context.Context, g globalOpts) (*gtasks.Client, error) {
@@ -84,28 +85,33 @@ func resolveTaskID(tasks []model.TaskItem, query string) (model.TaskItem, error)
 
 func (a *App) runTodo(ctx context.Context, g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Manage Google Tasks (Todos) synced with Hihuu.
-
-Usage:
-  hihuu todo lists
-  hihuu todo list-add --title <name>
-  hihuu todo list [--list <id|name>] [--all] [--status todo|doing|blocked|done]
-                  [--priority high|medium|low|none] [--due YYYY-MM-DD]
-  hihuu todo show <id> [--list <id|name>]
-  hihuu todo add --title <t> [--list <id|name>] [--notes <text>]
-                 [--priority high|medium|low|none] [--status todo|doing|blocked]
-                 [--due YYYY-MM-DD] [--time HH:MM] [--starred] [--parent <id>]
-  hihuu todo edit <id> [--list <id|name>] [--title <t>] [--notes <text>]
-                  [--priority high|medium|low|none] [--status todo|doing|blocked|done]
-                  [--due YYYY-MM-DD] [--clear-due] [--time HH:MM] [--clear-time]
-                  [--starred] [--unstar]
-  hihuu todo done <id> [--list <id|name>]
-  hihuu todo undo <id> [--list <id|name>]
-  hihuu todo delete <id> [--list <id|name>] --yes
-
-Aliases:
-  lists -> tasklists    list -> ls    done -> check    undo -> uncheck    delete -> rm
-`)
+		a.printHelp(helpSpec{
+			Command: "todo",
+			Summary: "Manage Google Tasks (Todos) synced with Hihuu.",
+			Usage:   "hihuu todo <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"lists", "List Google Task lists (alias: tasklists)"},
+						{"list-add", "Create a new task list"},
+						{"list", "List tasks in a list (alias: ls)"},
+						{"show <id>", "Show full details of a task"},
+						{"add", "Create a new task"},
+						{"edit <id>", "Update a task's title, priority, status, or due date"},
+						{"done <id>", "Mark a task as completed (alias: check)"},
+						{"undo <id>", "Reopen a completed task (alias: uncheck)"},
+						{"delete <id>", "Delete a task (alias: rm, requires --yes)"},
+					},
+				},
+			},
+			Examples: []string{
+				"hihuu todo list --priority high",
+				`hihuu todo add --title "Review PR" --due 2026-12-31`,
+				"hihuu todo done <id>",
+			},
+			FooterHint: `Run "hihuu todo <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 
@@ -149,28 +155,53 @@ func (a *App) runTodoLists(ctx context.Context, g globalOpts) error {
 		fmt.Fprintln(a.Stdout, "No task lists found.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tTITLE\tUPDATED")
+	rows := make([][]string, 0, len(lists))
 	for _, l := range lists {
 		upd := l.Updated
 		if upd == "" {
 			upd = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", l.ID, l.Title, upd)
+		rows = append(rows, []string{
+			uiStyleMuted.Render(l.ID),
+			uiStyleTitle.Render(l.Title),
+			uiStyleMuted.Render(upd),
+		})
 	}
-	return tw.Flush()
+	fmt.Fprint(a.Stdout, renderStyledTable([]string{"ID", "TITLE", "UPDATED"}, rows))
+	return nil
 }
 
 func (a *App) runTodoListAdd(ctx context.Context, g globalOpts, args []string) error {
+	posTitle, flagArgs := splitLeadingID(args)
 	fs := flag.NewFlagSet("todo list-add", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var title string
 	fs.StringVar(&title, "title", "", "Task list title")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+	if strings.TrimSpace(title) == "" {
+		var parts []string
+		if posTitle != "" {
+			parts = append(parts, posTitle)
+		}
+		if fs.NArg() > 0 {
+			parts = append(parts, fs.Args()...)
+		}
+		title = strings.TrimSpace(strings.Join(parts, " "))
+	}
+	if strings.TrimSpace(title) == "" && a.isInteractive(g) {
+		prompted, err := a.promptText("Task list title", "Work", "", false)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+		title = prompted
 	}
 	if strings.TrimSpace(title) == "" {
 		return errors.New("--title is required")
@@ -274,7 +305,7 @@ func (a *App) runTodoList(ctx context.Context, g globalOpts, args []string) erro
 		return nil
 	}
 
-	fmt.Fprintf(a.Stdout, "Todos — %s\n", listTitle)
+	fmt.Fprintf(a.Stdout, "%s %s\n", uiStyleBrand.Render("TODOS"), uiStyleTitle.Render(listTitle))
 	for _, t := range filtered {
 		a.printTaskRow(t, "")
 		for _, sub := range t.Subtasks {
@@ -285,33 +316,42 @@ func (a *App) runTodoList(ctx context.Context, g globalOpts, args []string) erro
 }
 
 func (a *App) printTaskRow(t model.TaskItem, prefix string) {
-	mark := "[ ]"
+	mark := uiStyleMuted.Render("[ ]")
 	if t.IsCompleted {
-		mark = "[x]"
+		mark = uiStyleSuccess.Render("[x]")
 	} else if t.Status == model.TaskStatusInProgress {
-		mark = "[~]"
+		mark = uiStyleCmd.Render("[~]")
 	} else if t.Status == model.TaskStatusBlocked {
-		mark = "[!]"
+		mark = uiStyleDanger.Render("[!]")
 	}
 	var tags []string
 	if t.Priority != model.TaskPriorityNone {
-		tags = append(tags, strings.Trim(t.Priority.Tag(), "[]"))
+		pTag := strings.Trim(t.Priority.Tag(), "[]")
+		switch t.Priority {
+		case model.TaskPriorityHigh:
+			tags = append(tags, uiStyleDanger.Render(pTag))
+		case model.TaskPriorityMedium:
+			tags = append(tags, uiStyleWarn.Render(pTag))
+		default:
+			tags = append(tags, uiStyleCmd.Render(pTag))
+		}
 	}
 	if t.IsStarred {
-		tags = append(tags, "★")
+		tags = append(tags, uiStyleWarn.Render("★"))
 	}
 	if t.Due != "" {
-		due := t.Due
-		if t.DueTime != "" {
-			due += " " + t.DueTime
-		}
-		tags = append(tags, due)
+		todayKey := store.DateKey(a.now())
+		tags = append(tags, formatDueStyled(t.Due, t.DueTime, todayKey, t.IsCompleted))
 	}
 	meta := ""
 	if len(tags) > 0 {
-		meta = "  [" + strings.Join(tags, " · ") + "]"
+		meta = "  " + uiStyleMuted.Render("[") + strings.Join(tags, uiStyleMuted.Render(" · ")) + uiStyleMuted.Render("]")
 	}
-	fmt.Fprintf(a.Stdout, "%s%s %s  %s%s\n", prefix, mark, t.ID, t.Title, meta)
+	titleStyled := uiStyleValue.Render(t.Title)
+	if t.IsCompleted {
+		titleStyled = lipgloss.NewStyle().Foreground(uiMuted).Strikethrough(true).Render(t.Title)
+	}
+	fmt.Fprintf(a.Stdout, "%s%s %s  %s%s\n", uiStyleMuted.Render(prefix), mark, uiStyleMuted.Render(t.ID), titleStyled, meta)
 }
 
 func splitLeadingID(args []string) (id string, rest []string) {
@@ -333,11 +373,11 @@ func (a *App) runTodoShow(ctx context.Context, g globalOpts, args []string) erro
 		}
 		return err
 	}
-	if idQuery == "" {
-		if fs.NArg() != 1 {
-			return errors.New("usage: hihuu todo show <id> [--list <id|name>]")
-		}
+	if idQuery == "" && fs.NArg() > 0 {
 		idQuery = fs.Arg(0)
+	}
+	if idQuery == "" && !a.isInteractive(g) {
+		return errors.New("usage: hihuu todo show <id> [--list <id|name>]")
 	}
 
 	tc, err := a.tasksClient(ctx, g)
@@ -352,7 +392,18 @@ func (a *App) runTodoShow(ctx context.Context, g globalOpts, args []string) erro
 	if err != nil {
 		return err
 	}
-	t, err := resolveTaskID(tasks, idQuery)
+	var t model.TaskItem
+	if idQuery == "" {
+		t, err = a.pickTask(tasks, "Select todo to show", nil)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+	} else {
+		t, err = resolveTaskID(tasks, idQuery)
+	}
 	if err != nil {
 		return err
 	}
@@ -392,6 +443,7 @@ func (a *App) runTodoShow(ctx context.Context, g globalOpts, args []string) erro
 }
 
 func (a *App) runTodoAdd(ctx context.Context, g globalOpts, args []string) error {
+	posTitle, flagArgs := splitLeadingID(args)
 	fs := flag.NewFlagSet("todo add", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var listQuery, title, notes, prioStr, statusStr, due, dueTime, parentID string
@@ -405,11 +457,31 @@ func (a *App) runTodoAdd(ctx context.Context, g globalOpts, args []string) error
 	fs.StringVar(&dueTime, "time", "", "Due time (HH:MM, requires --due)")
 	fs.BoolVar(&starred, "starred", false, "Mark task as starred")
 	fs.StringVar(&parentID, "parent", "", "Parent task ID (creates a subtask)")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+	if strings.TrimSpace(title) == "" {
+		var parts []string
+		if posTitle != "" {
+			parts = append(parts, posTitle)
+		}
+		if fs.NArg() > 0 {
+			parts = append(parts, fs.Args()...)
+		}
+		title = strings.TrimSpace(strings.Join(parts, " "))
+	}
+	if strings.TrimSpace(title) == "" && a.isInteractive(g) {
+		prompted, err := a.promptText("Todo title", "Review PR", "", false)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+		title = prompted
 	}
 	if strings.TrimSpace(title) == "" {
 		return errors.New("--title is required")
@@ -488,11 +560,11 @@ func (a *App) runTodoEdit(ctx context.Context, g globalOpts, args []string) erro
 		}
 		return err
 	}
-	if idQuery == "" {
-		if fs.NArg() != 1 {
-			return errors.New("usage: hihuu todo edit <id> [flags]")
-		}
+	if idQuery == "" && fs.NArg() > 0 {
 		idQuery = fs.Arg(0)
+	}
+	if idQuery == "" && !a.isInteractive(g) {
+		return errors.New("usage: hihuu todo edit <id> [flags]")
 	}
 
 	visited := make(map[string]bool)
@@ -510,7 +582,18 @@ func (a *App) runTodoEdit(ctx context.Context, g globalOpts, args []string) erro
 	if err != nil {
 		return err
 	}
-	cur, err := resolveTaskID(tasks, idQuery)
+	var cur model.TaskItem
+	if idQuery == "" {
+		cur, err = a.pickTask(tasks, "Select todo to edit", nil)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+	} else {
+		cur, err = resolveTaskID(tasks, idQuery)
+	}
 	if err != nil {
 		return err
 	}
@@ -596,11 +679,11 @@ func (a *App) runTodoToggle(ctx context.Context, g globalOpts, args []string, co
 		}
 		return err
 	}
-	if idQuery == "" {
-		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: hihuu todo %s <id> [--list <id|name>]", verb)
-		}
+	if idQuery == "" && fs.NArg() > 0 {
 		idQuery = fs.Arg(0)
+	}
+	if idQuery == "" && !a.isInteractive(g) {
+		return fmt.Errorf("usage: hihuu todo %s <id> [--list <id|name>]", verb)
 	}
 
 	tc, err := a.tasksClient(ctx, g)
@@ -615,7 +698,24 @@ func (a *App) runTodoToggle(ctx context.Context, g globalOpts, args []string, co
 	if err != nil {
 		return err
 	}
-	t, err := resolveTaskID(tasks, idQuery)
+	var t model.TaskItem
+	if idQuery == "" {
+		title := "Select todo to mark done"
+		if !completed {
+			title = "Select completed todo to reopen"
+		}
+		t, err = a.pickTask(tasks, title, func(item model.TaskItem) bool {
+			return item.IsCompleted != completed
+		})
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+	} else {
+		t, err = resolveTaskID(tasks, idQuery)
+	}
 	if err != nil {
 		return err
 	}
@@ -649,13 +749,13 @@ func (a *App) runTodoDelete(ctx context.Context, g globalOpts, args []string) er
 		}
 		return err
 	}
-	if idQuery == "" {
-		if fs.NArg() != 1 {
-			return errors.New("usage: hihuu todo delete <id> [--list <id|name>] --yes")
-		}
+	if idQuery == "" && fs.NArg() > 0 {
 		idQuery = fs.Arg(0)
 	}
-	if !yes {
+	if idQuery == "" && !a.isInteractive(g) {
+		return errors.New("usage: hihuu todo delete <id> [--list <id|name>] --yes")
+	}
+	if !yes && !a.isInteractive(g) {
 		return errors.New("pass --yes to confirm deleting this todo from Google Tasks")
 	}
 
@@ -671,9 +771,32 @@ func (a *App) runTodoDelete(ctx context.Context, g globalOpts, args []string) er
 	if err != nil {
 		return err
 	}
-	t, err := resolveTaskID(tasks, idQuery)
-	if err != nil {
-		return err
+	var t model.TaskItem
+	if idQuery == "" {
+		t, err = a.pickTask(tasks, "Select todo to delete", nil)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+	} else {
+		t, err = resolveTaskID(tasks, idQuery)
+		if err != nil {
+			return err
+		}
+	}
+	if !yes {
+		ok, err := a.promptConfirm(fmt.Sprintf("Delete todo %q from Google Tasks?", t.Title), false)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+		if !ok {
+			return nil
+		}
 	}
 
 	if err := tc.DeleteTask(ctx, listID, t.ID); err != nil {

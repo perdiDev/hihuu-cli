@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/perdidev/hihuu-cli/internal/model"
 	"github.com/perdidev/hihuu-cli/internal/store"
@@ -15,21 +14,32 @@ import (
 
 func (a *App) runHabit(g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Track local Hihuu habits, daily check-ins, and streaks.
-
-Usage:
-  hihuu habit list [--archived] [--date YYYY-MM-DD]
-  hihuu habit show <id>
-  hihuu habit add --title <t> [--description <d>] [--type build|quit]
-                  [--frequency daily|specificDays|weeklyTarget]
-                  [--target <n>] [--step <n>] [--unit <u>] [--days 1,2,3]
-                  [--weekly-target <n>] [--time-of-day anytime] [--category <c>]
-  hihuu habit check <id> [--date YYYY-MM-DD] [--count <n>] [--note <text>]
-  hihuu habit uncheck <id> [--date YYYY-MM-DD]
-  hihuu habit archive <id>
-  hihuu habit unarchive <id>
-  hihuu habit delete <id> --yes
-`)
+		a.printHelp(helpSpec{
+			Command: "habit",
+			Summary: "Track local Hihuu habits, daily check-ins, and streaks.",
+			Usage:   "hihuu habit <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"list", "List habits and today's progress (alias: ls)"},
+						{"show <id>", "Show habit details and streak stats (alias: get)"},
+						{"add", "Create a new habit (alias: new)"},
+						{"check <id>", "Log a check-in for a habit (alias: done)"},
+						{"uncheck <id>", "Undo today's check-in (alias: undo)"},
+						{"archive <id>", "Archive a habit"},
+						{"unarchive <id>", "Restore an archived habit"},
+						{"delete <id>", "Delete a habit permanently (requires --yes)"},
+					},
+				},
+			},
+			Examples: []string{
+				"hihuu habit list",
+				`hihuu habit add --title "Drink Water" --target 8 --unit cups`,
+				"hihuu habit check <id>",
+			},
+			FooterHint: `Run "hihuu habit <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 
@@ -145,25 +155,45 @@ func (a *App) runHabitList(g globalOpts, args []string) error {
 		return nil
 	}
 
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(tw, "ID\tSTATUS (%s)\tPROGRESS\tSTREAK\tTITLE\n", dateKey)
+	rows := make([][]string, 0, len(items))
 	for _, it := range items {
-		mark := "[ ]"
+		mark := uiStyleMuted.Render("[ ]")
 		if it.IsCompleted {
-			mark = "[x]"
+			mark = uiStyleSuccess.Render("[x]")
 		}
 		prog := fmt.Sprintf("%d/%d", it.CompletedCount, it.Habit.TargetCount)
 		if it.Habit.Unit != "" {
 			prog += " " + it.Habit.Unit
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d (best %d)\t%s\n",
-			store.ShortID(it.Habit.ID), mark, prog, it.Streak.Current, it.Streak.Longest, it.Habit.Title)
+		progCell := uiStyleMuted.Render(prog)
+		if it.IsCompleted {
+			progCell = uiStyleSuccess.Render(prog)
+		} else if it.CompletedCount > 0 {
+			progCell = uiStyleWarn.Render(prog)
+		}
+		streakText := fmt.Sprintf("%d (best %d)", it.Streak.Current, it.Streak.Longest)
+		streakCell := uiStyleMuted.Render(streakText)
+		if it.Streak.Current > 0 {
+			streakCell = uiStyleWarn.Render("🔥 " + streakText)
+		}
+		titleCell := uiStyleValue.Render(it.Habit.Title)
+		if it.IsCompleted {
+			titleCell = uiStyleTitle.Render(it.Habit.Title)
+		}
+		rows = append(rows, []string{
+			uiStyleMuted.Render(store.ShortID(it.Habit.ID)),
+			mark,
+			progCell,
+			streakCell,
+			titleCell,
+		})
 	}
-	return tw.Flush()
+	fmt.Fprint(a.Stdout, renderStyledTable([]string{"ID", fmt.Sprintf("STATUS (%s)", dateKey), "PROGRESS", "STREAK", "TITLE"}, rows))
+	return nil
 }
 
 func (a *App) runHabitShow(g globalOpts, args []string) error {
-	if len(args) != 1 {
+	if len(args) > 1 || (len(args) == 0 && !a.isInteractive(g)) {
 		return errors.New("usage: hihuu habit show <id>")
 	}
 	ds, err := a.dataStore()
@@ -174,7 +204,19 @@ func (a *App) runHabitShow(g globalOpts, args []string) error {
 	if err != nil {
 		return err
 	}
-	idx, err := findHabitIndex(p.Habits, args[0])
+	idQuery := ""
+	if len(args) == 1 {
+		idQuery = args[0]
+	} else {
+		idQuery, err = a.pickHabitID(p.Habits, p.HabitLogs, store.DateKey(a.now()), "Select habit to show", func(h model.Habit) bool { return !bool(h.IsArchived) })
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+	}
+	idx, err := findHabitIndex(p.Habits, idQuery)
 	if err != nil {
 		return err
 	}
@@ -232,6 +274,7 @@ func (a *App) runHabitShow(g globalOpts, args []string) error {
 }
 
 func (a *App) runHabitAdd(g globalOpts, args []string) error {
+	posTitle, flagArgs := splitLeadingID(args)
 	fs := flag.NewFlagSet("habit add", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var title, description, typeStr, freqStr, unit, daysCSV, todStr, category, colorHex, iconKey string
@@ -249,13 +292,32 @@ func (a *App) runHabitAdd(g globalOpts, args []string) error {
 	fs.StringVar(&category, "category", "", "Category label")
 	fs.StringVar(&colorHex, "color", "#6366F1", "Hex color")
 	fs.StringVar(&iconKey, "icon", "check_circle", "Icon key")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-
+	if strings.TrimSpace(title) == "" {
+		var parts []string
+		if posTitle != "" {
+			parts = append(parts, posTitle)
+		}
+		if fs.NArg() > 0 {
+			parts = append(parts, fs.Args()...)
+		}
+		title = strings.TrimSpace(strings.Join(parts, " "))
+	}
+	if strings.TrimSpace(title) == "" && a.isInteractive(g) {
+		prompted, err := a.promptText("Habit title", "Drink Water", "", false)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+		title = prompted
+	}
 	if strings.TrimSpace(title) == "" {
 		return errors.New("--title is required")
 	}
@@ -326,10 +388,7 @@ func (a *App) runHabitAdd(g globalOpts, args []string) error {
 }
 
 func (a *App) runHabitCheck(g globalOpts, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: hihuu habit check <id> [--date YYYY-MM-DD] [--count <n>] [--note <text>]")
-	}
-	idQuery := args[0]
+	idQuery, flagArgs := splitLeadingID(args)
 
 	fs := flag.NewFlagSet("habit check", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
@@ -338,11 +397,17 @@ func (a *App) runHabitCheck(g globalOpts, args []string) error {
 	fs.StringVar(&dateKey, "date", "", "Date to check in (YYYY-MM-DD, default today)")
 	fs.IntVar(&count, "count", 0, "Set completed count explicitly (default: increment by step size)")
 	fs.StringVar(&note, "note", "", "Optional log note")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+	if idQuery == "" && fs.NArg() > 0 {
+		idQuery = fs.Arg(0)
+	}
+	if idQuery == "" && !a.isInteractive(g) {
+		return errors.New("usage: hihuu habit check <id> [--date YYYY-MM-DD] [--count <n>] [--note <text>]")
 	}
 
 	setFlags := make(map[string]bool)
@@ -362,6 +427,15 @@ func (a *App) runHabitCheck(g globalOpts, args []string) error {
 	p, err := ds.Load()
 	if err != nil {
 		return err
+	}
+	if idQuery == "" {
+		idQuery, err = a.pickHabitID(p.Habits, p.HabitLogs, dateKey, "Select habit to check in", func(h model.Habit) bool { return !bool(h.IsArchived) })
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
 	}
 	idx, err := findHabitIndex(p.Habits, idQuery)
 	if err != nil {
@@ -448,20 +522,23 @@ func (a *App) runHabitCheck(g globalOpts, args []string) error {
 }
 
 func (a *App) runHabitUncheck(g globalOpts, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: hihuu habit uncheck <id> [--date YYYY-MM-DD]")
-	}
-	idQuery := args[0]
+	idQuery, flagArgs := splitLeadingID(args)
 
 	fs := flag.NewFlagSet("habit uncheck", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var dateKey string
 	fs.StringVar(&dateKey, "date", "", "Date to uncheck (YYYY-MM-DD, default today)")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+	if idQuery == "" && fs.NArg() > 0 {
+		idQuery = fs.Arg(0)
+	}
+	if idQuery == "" && !a.isInteractive(g) {
+		return errors.New("usage: hihuu habit uncheck <id> [--date YYYY-MM-DD]")
 	}
 
 	now := a.now()
@@ -478,6 +555,15 @@ func (a *App) runHabitUncheck(g globalOpts, args []string) error {
 	p, err := ds.Load()
 	if err != nil {
 		return err
+	}
+	if idQuery == "" {
+		idQuery, err = a.pickHabitID(p.Habits, p.HabitLogs, dateKey, "Select habit to uncheck", func(h model.Habit) bool { return !bool(h.IsArchived) })
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
 	}
 	idx, err := findHabitIndex(p.Habits, idQuery)
 	if err != nil {
@@ -507,7 +593,7 @@ func (a *App) runHabitUncheck(g globalOpts, args []string) error {
 }
 
 func (a *App) runHabitArchive(g globalOpts, args []string, archived bool) error {
-	if len(args) != 1 {
+	if len(args) > 1 || (len(args) == 0 && !a.isInteractive(g)) {
 		return errors.New("usage: hihuu habit archive|unarchive <id>")
 	}
 	ds, err := a.dataStore()
@@ -518,7 +604,25 @@ func (a *App) runHabitArchive(g globalOpts, args []string, archived bool) error 
 	if err != nil {
 		return err
 	}
-	idx, err := findHabitIndex(p.Habits, args[0])
+	idQuery := ""
+	if len(args) == 1 {
+		idQuery = args[0]
+	} else {
+		verb := "archive"
+		if !archived {
+			verb = "unarchive"
+		}
+		idQuery, err = a.pickHabitID(p.Habits, p.HabitLogs, store.DateKey(a.now()), fmt.Sprintf("Select habit to %s", verb), func(h model.Habit) bool {
+			return bool(h.IsArchived) != archived
+		})
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+	}
+	idx, err := findHabitIndex(p.Habits, idQuery)
 	if err != nil {
 		return err
 	}
@@ -537,21 +641,24 @@ func (a *App) runHabitArchive(g globalOpts, args []string, archived bool) error 
 }
 
 func (a *App) runHabitDelete(g globalOpts, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: hihuu habit delete <id> --yes")
-	}
-	idQuery := args[0]
+	idQuery, flagArgs := splitLeadingID(args)
 	fs := flag.NewFlagSet("habit delete", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	var yes bool
 	fs.BoolVar(&yes, "yes", false, "Confirm deletion of habit and all its logs")
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	if !yes {
+	if idQuery == "" && fs.NArg() > 0 {
+		idQuery = fs.Arg(0)
+	}
+	if idQuery == "" && !a.isInteractive(g) {
+		return errors.New("usage: hihuu habit delete <id> --yes")
+	}
+	if !yes && !a.isInteractive(g) {
 		return errors.New("refusing to delete habit and its logs without --yes")
 	}
 
@@ -563,11 +670,32 @@ func (a *App) runHabitDelete(g globalOpts, args []string) error {
 	if err != nil {
 		return err
 	}
+	if idQuery == "" {
+		idQuery, err = a.pickHabitID(p.Habits, p.HabitLogs, store.DateKey(a.now()), "Select habit to delete", nil)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+	}
 	idx, err := findHabitIndex(p.Habits, idQuery)
 	if err != nil {
 		return err
 	}
 	h := p.Habits[idx]
+	if !yes {
+		ok, err := a.promptConfirm(fmt.Sprintf("Delete habit %q and all its logs?", h.Title), false)
+		if err != nil {
+			if errors.Is(err, ErrPromptCanceled) {
+				return nil
+			}
+			return err
+		}
+		if !ok {
+			return nil
+		}
+	}
 	p.Habits = append(p.Habits[:idx], p.Habits[idx+1:]...)
 
 	keptLogs := make([]model.HabitLog, 0, len(p.HabitLogs))

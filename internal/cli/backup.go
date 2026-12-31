@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/perdidev/hihuu-cli/internal/model"
 	"github.com/perdidev/hihuu-cli/internal/store"
@@ -17,20 +16,29 @@ import (
 
 func (a *App) runBackup(ctx context.Context, g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Validate, inspect, pull, push, and manage Hihuu cloud backups.
-
-Usage:
-  hihuu backup meta
-  hihuu backup history
-  hihuu backup export [--output <file.json>]
-  hihuu backup pull [--output <file.json>] [--snapshot <snapshot-id>]
-  hihuu backup push <file.json>
-  hihuu backup validate <file.json>
-  hihuu backup inspect <file.json>
-  hihuu backup diff [<base.json> <target.json>] [--snapshot <snapshot-id>]
-  hihuu backup restore <snapshot-id|file.json> --yes [--sync-local]
-  hihuu backup delete --yes
-`)
+		a.printHelp(helpSpec{
+			Command: "backup",
+			Summary: "Validate, inspect, pull, push, and manage Hihuu cloud backups.",
+			Usage:   "hihuu backup <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"meta", "Show latest cloud backup metadata"},
+						{"history", "List available cloud backup snapshots"},
+						{"export", "Export local store to a JSON backup file"},
+						{"pull", "Download cloud backup to a file"},
+						{"push <file>", "Upload a JSON backup file to cloud"},
+						{"validate <file>", "Validate a Hihuu backup JSON file"},
+						{"inspect <file>", "Print a summary of a backup file's contents"},
+						{"diff", "Diff local vs cloud or two backup files"},
+						{"restore <src>", "Restore from a snapshot ID or file (requires --yes)"},
+						{"delete", "Delete cloud backup (requires --yes)"},
+					},
+				},
+			},
+			FooterHint: `Run "hihuu backup <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 
@@ -104,13 +112,20 @@ func (a *App) runBackupHistory(ctx context.Context, g globalOpts) error {
 		fmt.Fprintln(a.Stdout, "No backup snapshots found.")
 		return nil
 	}
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SNAPSHOT ID\tVER\tNOTES\tHABITS\tJOURNALS\tSIZE\tUPDATED AT")
+	rows := make([][]string, 0, len(snaps))
 	for _, s := range snaps {
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\t%d B\t%s\n",
-			s.ID, s.Version, s.NotesCount, s.HabitsCount, s.JournalsCount, s.SizeBytes, formatUnix(s.UpdatedAt))
+		rows = append(rows, []string{
+			uiStyleMuted.Render(s.ID),
+			fmt.Sprintf("v%d", s.Version),
+			fmt.Sprintf("%d", s.NotesCount),
+			fmt.Sprintf("%d", s.HabitsCount),
+			fmt.Sprintf("%d", s.JournalsCount),
+			fmt.Sprintf("%d B", s.SizeBytes),
+			formatUnix(s.UpdatedAt),
+		})
 	}
-	return tw.Flush()
+	fmt.Fprintln(a.Stdout, renderStyledTable([]string{"SNAPSHOT ID", "VER", "NOTES", "HABITS", "JOURNALS", "SIZE", "UPDATED AT"}, rows))
+	return nil
 }
 
 func (a *App) runBackupPull(ctx context.Context, g globalOpts, args []string) error {
@@ -524,7 +539,6 @@ func (a *App) runBackupDiff(ctx context.Context, g globalOpts, args []string) er
 	var (
 		basePayload, targetPayload *model.BackupPayload
 		baseLabel, targetLabel     string
-		err                        error
 	)
 
 	switch len(pos) {
@@ -612,17 +626,19 @@ func (a *App) runBackupDiff(ctx context.Context, g globalOpts, args []string) er
 		{"Journals", diff.Journals},
 	}
 
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "COLLECTION\tADDED\tMODIFIED\tREMOVED")
+	rows := make([][]string, 0, len(sections))
 	for _, s := range sections {
 		if s.d.Total() == 0 {
 			continue
 		}
-		fmt.Fprintf(tw, "%s\t+%d\t~%d\t-%d\n", s.name, len(s.d.Added), len(s.d.Modified), len(s.d.Removed))
+		rows = append(rows, []string{
+			s.name,
+			uiStyleSuccess.Render(fmt.Sprintf("+%d", len(s.d.Added))),
+			uiStyleWarn.Render(fmt.Sprintf("~%d", len(s.d.Modified))),
+			uiStyleDanger.Render(fmt.Sprintf("-%d", len(s.d.Removed))),
+		})
 	}
-	if err = tw.Flush(); err != nil {
-		return err
-	}
+	fmt.Fprintln(a.Stdout, renderStyledTable([]string{"COLLECTION", "ADDED", "MODIFIED", "REMOVED"}, rows))
 	fmt.Fprintf(a.Stdout, "\nTotal changes: %d\n", diff.TotalChanges())
 	return nil
 }

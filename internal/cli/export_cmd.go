@@ -15,11 +15,24 @@ import (
 
 func (a *App) runExport(g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Export local Hihuu data to portable formats.
-
-Usage:
-  hihuu export md --output <dir> [--only all|notes|journals] [--include-trashed]
-`)
+		a.printHelp(helpSpec{
+			Command: "export",
+			Summary: "Export local Hihuu notes and journals to portable formats.",
+			Usage:   "hihuu export <format> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Formats",
+					Items: []helpItem{
+						{"md", "Export notes & journals to Markdown with YAML frontmatter (alias: markdown)"},
+					},
+				},
+			},
+			Examples: []string{
+				"hihuu export md --output ./hihuu-markdown",
+				"hihuu export md --output ./notes --only notes",
+			},
+			FooterHint: `Run "hihuu export md --help" to see all export flags.`,
+		})
 		return nil
 	}
 

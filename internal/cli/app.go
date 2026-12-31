@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/perdidev/hihuu-cli/internal/client"
 	"github.com/perdidev/hihuu-cli/internal/config"
+	"github.com/perdidev/hihuu-cli/internal/gcal"
 	"github.com/perdidev/hihuu-cli/internal/gtasks"
 	"github.com/perdidev/hihuu-cli/internal/store"
 )
@@ -30,11 +31,17 @@ type App struct {
 	Interactive    *bool
 	Store          *config.Store
 	Data           *store.LocalStore
-	NewClient      func(baseURL, token string) *client.Client
-	NewTasksClient func(accessToken string) *gtasks.Client
+	NewClient         func(baseURL, token string) *client.Client
+	NewTasksClient    func(accessToken string) *gtasks.Client
+	NewCalendarClient func(accessToken string) *gcal.Client
+	ReleaseAPIURL     string
 	Now            func() time.Time
 	TickInterval   time.Duration
 	OpenEditor     func(initial string) (string, error)
+
+	promptSelectFn  func(title string, options []selectOption) (string, error)
+	promptConfirmFn func(title string, defaultYes bool) (bool, error)
+	promptTextFn    func(title, placeholder, defaultValue string, masked bool) (string, error)
 }
 
 // NewApp constructs a production App using DefaultStore, DefaultLocalStore, and stdout/stderr.
@@ -71,7 +78,6 @@ func NewApp(version string) (*App, error) {
 
 type globalOpts struct {
 	jsonOutput bool
-	apiURL     string
 }
 
 // Run executes the CLI with args (typically os.Args[1:]).
@@ -81,7 +87,6 @@ func (a *App) Run(ctx context.Context, args []string) error {
 
 	var g globalOpts
 	fs.BoolVar(&g.jsonOutput, "json", false, "Output machine-readable JSON")
-	fs.StringVar(&g.apiURL, "api-url", "", "Override hihuu-backend base URL")
 	fs.Usage = func() { a.printRootUsage() }
 
 	if err := fs.Parse(args); err != nil {
@@ -93,6 +98,9 @@ func (a *App) Run(ctx context.Context, args []string) error {
 
 	rest := fs.Args()
 	if len(rest) == 0 {
+		if a.isInteractive(g) {
+			return a.runTUI(ctx, g, nil)
+		}
 		a.printRootUsage()
 		return nil
 	}
@@ -102,6 +110,11 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.printRootUsage()
 		return nil
 	case "version":
+		for _, arg := range rest[1:] {
+			if arg == "--check" || arg == "-check" {
+				return a.runUpdate(ctx, g, nil)
+			}
+		}
 		if g.jsonOutput {
 			info := map[string]string{"version": a.Version}
 			if a.Commit != "" && a.Commit != "none" {
@@ -120,6 +133,10 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return err
 	case "health":
 		return a.runHealth(ctx, g)
+	case "doctor":
+		return a.runDoctor(ctx, g, rest[1:])
+	case "update":
+		return a.runUpdate(ctx, g, rest[1:])
 	case "config":
 		return a.runConfig(g, rest[1:])
 	case "auth":
@@ -136,54 +153,88 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.runHabit(g, rest[1:])
 	case "todo", "todos", "task", "tasks":
 		return a.runTodo(ctx, g, rest[1:])
+	case "cal", "calendar":
+		return a.runCalendar(ctx, g, rest[1:])
 	case "focus":
 		return a.runFocus(ctx, g, rest[1:])
 	case "journal", "journals":
 		return a.runJournal(g, rest[1:])
 	case "today":
-		return a.runToday(g, rest[1:])
+		return a.runToday(ctx, g, rest[1:])
 	case "search":
 		return a.runSearch(g, rest[1:])
+	case "review":
+		return a.runReview(g, rest[1:])
 	case "export":
 		return a.runExport(g, rest[1:])
+	case "import":
+		return a.runImport(g, rest[1:])
 	case "completion":
 		return a.runCompletion(rest[1:])
 	case "tui", "ui":
-		return a.runTUI(g, rest[1:])
+		return a.runTUI(ctx, g, rest[1:])
 	default:
 		return fmt.Errorf("unknown command %q (run `hihuu help` for usage)", rest[0])
 	}
 }
 
 func (a *App) printRootUsage() {
-	fmt.Fprintf(a.Stderr, `hihuu-cli (%s) — CLI companion for Hihuu
-
-Usage:
-  hihuu [global flags] <command> [subcommand] [flags]
-
-Global Flags:
-  --json            Output machine-readable JSON
-  --api-url <url>   Override hihuu-backend API URL (or set HIHUU_API_URL)
-
-Commands:
-  tui               Launch interactive full-screen Terminal UI (alias: ui)
-  today             Daily summary of habits, focus, journal, and pinned notes
-  search            Search across local notes, journals, and habits
-  export            Export local notes and journals to Markdown
-  sync              Sync local working copy with Hihuu cloud backup
-  integrations      Toggle and sync optional Google Tasks / Calendar integrations
-  note              Create, edit, search, pin, archive, and check notes
-  todo              Manage Google Tasks synced with Hihuu
-  habit             Track daily habits, check-ins, and streaks
-  focus             Run Pomodoro/focus timer, log sessions, and view stats
-  journal           Write and browse daily journal entries and templates
-  backup            Validate, inspect, diff, pull, push, and manage cloud backups
-  auth              Authenticate, update profile, and manage active sessions
-  config            View or update local CLI configuration
-  health            Check hihuu-backend and D1 database health
-  completion        Generate shell completion script (bash|zsh|fish)
-  version           Print CLI version
-`, a.Version)
+	a.printHelp(helpSpec{
+		Command: "hihuu",
+		Badge:   a.Version,
+		Summary: "CLI & Terminal UI companion for Hihuu.",
+		Usage:   "hihuu [global flags] <command> [subcommand] [flags]",
+		Groups: []helpGroup{
+			{
+				Title: "Daily & Productivity",
+				Items: []helpItem{
+					{"tui", "Launch interactive full-screen Terminal UI (default in TTY, alias: ui)"},
+					{"today", "Daily summary of habits, todos, focus, journal, and pinned notes"},
+					{"review", "Weekly productivity review across habits, focus, journal, and notes"},
+					{"note", "Create, edit, search, pin, archive, and check notes"},
+					{"habit", "Track daily habits, check-ins, and streaks"},
+					{"focus", "Run Pomodoro/focus timer, log sessions, and view stats"},
+					{"journal", "Write and browse daily journal entries and templates"},
+					{"todo", "Manage Google Tasks synced with Hihuu"},
+					{"cal", "View Google Calendar today & weekly agenda"},
+					{"search", "Search across local notes, journals, and habits"},
+				},
+			},
+			{
+				Title: "Sync & Data",
+				Items: []helpItem{
+					{"sync", "Sync local working copy with Hihuu cloud backup"},
+					{"backup", "Validate, inspect, diff, pull, push, and manage cloud backups"},
+					{"export", "Export local notes and journals to Markdown"},
+					{"import", "Import Markdown / Obsidian files into local store"},
+					{"integrations", "Toggle and sync optional Google Tasks / Calendar integrations"},
+				},
+			},
+			{
+				Title: "Account & System",
+				Items: []helpItem{
+					{"auth", "Authenticate, update profile, and manage active sessions"},
+					{"config", "View or update local CLI configuration"},
+					{"health", "Check hihuu-backend and D1 database health"},
+					{"doctor", "Run local & cloud diagnostics for hihuu-cli"},
+					{"update", "Check for newer hihuu-cli releases on GitHub"},
+					{"completion", "Generate shell completion script (bash|zsh|fish)"},
+					{"version", "Print CLI version"},
+				},
+			},
+		},
+		Flags: []helpItem{
+			{"--json", "Output machine-readable JSON"},
+		},
+		Examples: []string{
+			"hihuu",
+			"hihuu tui --tab notes",
+			"hihuu today",
+			`hihuu note add --title "Sprint ideas"`,
+			"hihuu sync push",
+		},
+		FooterHint: `Run "hihuu <command> --help" for more information about a command.`,
+	})
 }
 
 func (a *App) now() time.Time {
@@ -211,6 +262,29 @@ func (a *App) currentUserID() string {
 	return creds.UserID
 }
 
+// readPipedStdin reads piped/redirected stdin content when stdin is not an interactive TTY.
+func (a *App) readPipedStdin() (string, bool) {
+	r := a.Stdin
+	if r == nil {
+		r = os.Stdin
+	}
+	if f, ok := r.(*os.File); ok {
+		info, err := f.Stat()
+		if err != nil || (info.Mode()&os.ModeCharDevice) != 0 {
+			return "", false
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(r, 1<<20))
+	if err != nil {
+		return "", false
+	}
+	s := strings.TrimRight(string(data), "\r\n")
+	if strings.TrimSpace(s) == "" {
+		return "", false
+	}
+	return s, true
+}
+
 func (a *App) openEditor(initial string) (string, error) {
 	if a.OpenEditor != nil {
 		return a.OpenEditor(initial)
@@ -218,15 +292,8 @@ func (a *App) openEditor(initial string) (string, error) {
 	return defaultOpenEditor(initial)
 }
 
-func (a *App) loadConfig(g globalOpts) (config.Config, error) {
-	cfg, err := a.Store.LoadConfig()
-	if err != nil {
-		return config.Config{}, err
-	}
-	if strings.TrimSpace(g.apiURL) != "" {
-		cfg.APIURL = strings.TrimRight(strings.TrimSpace(g.apiURL), "/")
-	}
-	return cfg, nil
+func (a *App) loadConfig(_ globalOpts) (config.Config, error) {
+	return a.Store.LoadConfig()
 }
 
 func (a *App) apiClient(g globalOpts, requireAuth bool) (*client.Client, config.Config, error) {
@@ -268,7 +335,6 @@ func (a *App) runHealth(ctx context.Context, g globalOpts) error {
 		hints := []string{
 			"Check your internet connection and confirm the backend is running",
 			"Inspect your config with " + formatCommand("hihuu config show"),
-			"Update the backend URL with " + formatCommand("hihuu config set --api-url <url>"),
 		}
 		body := lipgloss.JoinVertical(lipgloss.Left,
 			renderKV(rows),

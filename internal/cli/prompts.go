@@ -55,6 +55,9 @@ func (a *App) promptSelect(title string, options []selectOption) (string, error)
 	if len(options) == 0 {
 		return "", errors.New("no options provided")
 	}
+	if a.promptSelectFn != nil {
+		return a.promptSelectFn(title, options)
+	}
 	m := newSelectModel(title, options)
 	p := tea.NewProgram(m, tea.WithInput(a.stdinReader()), tea.WithOutput(a.Stderr))
 	final, err := p.Run()
@@ -69,6 +72,9 @@ func (a *App) promptSelect(title string, options []selectOption) (string, error)
 }
 
 func (a *App) promptConfirm(title string, defaultYes bool) (bool, error) {
+	if a.promptConfirmFn != nil {
+		return a.promptConfirmFn(title, defaultYes)
+	}
 	m := newConfirmModel(title, defaultYes)
 	p := tea.NewProgram(m, tea.WithInput(a.stdinReader()), tea.WithOutput(a.Stderr))
 	final, err := p.Run()
@@ -83,6 +89,9 @@ func (a *App) promptConfirm(title string, defaultYes bool) (bool, error) {
 }
 
 func (a *App) promptText(title, placeholder, defaultValue string, masked bool) (string, error) {
+	if a.promptTextFn != nil {
+		return a.promptTextFn(title, placeholder, defaultValue, masked)
+	}
 	m := newTextModel(title, placeholder, defaultValue, masked)
 	p := tea.NewProgram(m, tea.WithInput(a.stdinReader()), tea.WithOutput(a.Stderr))
 	final, err := p.Run()
@@ -131,6 +140,10 @@ func (m selectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.cursor = 0
 			}
+		case "g", "home":
+			m.cursor = 0
+		case "G", "end":
+			m.cursor = len(m.options) - 1
 		case "enter":
 			m.done = true
 			return m, tea.Quit
@@ -156,9 +169,27 @@ func (m selectModel) View() string {
 	if m.canceled {
 		return uiStyleMuted.Render("Canceled.") + "\n"
 	}
-	lines := make([]string, 0, len(m.options)+3)
+	const maxVisible = 12
+	start := 0
+	end := len(m.options)
+	if len(m.options) > maxVisible {
+		start = m.cursor - maxVisible/2
+		if start < 0 {
+			start = 0
+		}
+		end = start + maxVisible
+		if end > len(m.options) {
+			end = len(m.options)
+			start = end - maxVisible
+		}
+	}
+	lines := make([]string, 0, (end-start)+5)
 	lines = append(lines, uiStyleSection.Render("? ")+uiStyleTitle.Render(m.title))
-	for i, opt := range m.options {
+	if start > 0 {
+		lines = append(lines, uiStyleMuted.Render(fmt.Sprintf("  ↑ %d more", start)))
+	}
+	for i := start; i < end; i++ {
+		opt := m.options[i]
 		prefix := "  "
 		labelStyle := uiStyleValue
 		if i == m.cursor {
@@ -171,7 +202,10 @@ func (m selectModel) View() string {
 		}
 		lines = append(lines, line)
 	}
-	lines = append(lines, uiStyleMuted.Render("  ↑/↓ move • enter select • esc cancel"))
+	if end < len(m.options) {
+		lines = append(lines, uiStyleMuted.Render(fmt.Sprintf("  ↓ %d more", len(m.options)-end)))
+	}
+	lines = append(lines, uiStyleMuted.Render("  j/k or ↑/↓ move • enter select • esc cancel"))
 	return strings.Join(lines, "\n") + "\n"
 }
 

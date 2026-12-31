@@ -7,23 +7,36 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/perdidev/hihuu-cli/internal/model"
 	"github.com/perdidev/hihuu-cli/internal/store"
 )
 
 func (a *App) runFocus(ctx context.Context, g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Run Pomodoro/focus timer, log sessions, and view focus statistics.
-
-Usage:
-  hihuu focus start [--minutes <n>] [--mode focus|shortBreak|longBreak] [--task <title>] [--no-save]
-  hihuu focus log --minutes <n> [--mode focus|shortBreak|longBreak] [--task <title>] [--at RFC3339]
-  hihuu focus list [--limit 20] [--date YYYY-MM-DD] [--mode <mode>]
-  hihuu focus stats [--days 7]
-`)
+		a.printHelp(helpSpec{
+			Command: "focus",
+			Summary: "Run Pomodoro/focus timer, log sessions, and view focus statistics.",
+			Usage:   "hihuu focus <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"start", "Start an interactive countdown focus timer"},
+						{"log", "Record a completed focus session manually"},
+						{"list", "List recent focus sessions (alias: ls)"},
+						{"stats", "Show focus duration statistics"},
+					},
+				},
+			},
+			Examples: []string{
+				`hihuu focus start --minutes 25 --task "Deep work"`,
+				"hihuu focus stats --days 7",
+			},
+			FooterHint: `Run "hihuu focus <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 
@@ -107,7 +120,12 @@ func (a *App) runFocusStart(ctx context.Context, g globalOpts, args []string) er
 			remaining--
 		}
 	}
-	fmt.Fprintln(a.Stderr, "\r  00:00 complete!   ")
+	fmt.Fprintln(a.Stderr, "\r  00:00 complete!   \a")
+	notifBody := fmt.Sprintf("Completed %dm %s session", minutes, mode)
+	if strings.TrimSpace(taskTitle) != "" {
+		notifBody += ": " + strings.TrimSpace(taskTitle)
+	}
+	sendDesktopNotification("Hihuu Focus Complete", notifBody)
 
 	if noSave {
 		if g.jsonOutput {
@@ -269,17 +287,26 @@ func (a *App) runFocusList(g globalOpts, args []string) error {
 		return nil
 	}
 
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tMODE\tMINUTES\tTASK\tCOMPLETED AT")
+	rows := make([][]string, 0, len(filtered))
 	for _, s := range filtered {
-		task := "-"
+		task := uiStyleMuted.Render("-")
 		if s.TaskTitle != nil && *s.TaskTitle != "" {
-			task = truncate(*s.TaskTitle, 40)
+			task = uiStyleValue.Render(truncate(*s.TaskTitle, 40))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n",
-			store.ShortID(s.ID), s.Mode, s.DurationMinutes, task, s.CompletedAt.Local().Format("2006-01-02 15:04"))
+		modeCell := uiStyleCmd.Render(string(s.Mode))
+		if s.Mode == "" || s.Mode == model.FocusModeFocus {
+			modeCell = uiStyleSuccess.Render("focus")
+		}
+		rows = append(rows, []string{
+			uiStyleMuted.Render(store.ShortID(s.ID)),
+			modeCell,
+			uiStyleWarn.Render(fmt.Sprintf("%dm", s.DurationMinutes)),
+			task,
+			uiStyleMuted.Render(s.CompletedAt.Local().Format("2006-01-02 15:04")),
+		})
 	}
-	return tw.Flush()
+	fmt.Fprint(a.Stdout, renderStyledTable([]string{"ID", "MODE", "MINUTES", "TASK", "COMPLETED AT"}, rows))
+	return nil
 }
 
 type focusStatsReport struct {
@@ -337,10 +364,13 @@ func (a *App) runFocusStats(g globalOpts, args []string) error {
 	if g.jsonOutput {
 		return a.writeJSON(rep)
 	}
-	fmt.Fprintf(a.Stdout, "Focus Stats (last %d days)\n", rep.Days)
-	fmt.Fprintf(a.Stdout, "  Focus Sessions: %d (%d min)\n", rep.FocusSessions, rep.FocusMinutes)
-	fmt.Fprintf(a.Stdout, "  Break Time:     %d min\n", rep.BreakMinutes)
-	fmt.Fprintf(a.Stdout, "  Total:          %d sessions (%d min)\n", rep.TotalSessions, rep.TotalMinutes)
-	fmt.Fprintf(a.Stdout, "  Daily Average:  %.1f min/day\n", rep.AverageFocusPerDay)
+	rows := [][2]string{
+		{"Focus Sessions", fmt.Sprintf("%s (%s)", uiStyleSuccess.Render(fmt.Sprintf("%d", rep.FocusSessions)), uiStyleValue.Render(fmt.Sprintf("%d min", rep.FocusMinutes)))},
+		{"Break Time", uiStyleCmd.Render(fmt.Sprintf("%d min", rep.BreakMinutes))},
+		{"Total", fmt.Sprintf("%d sessions (%d min)", rep.TotalSessions, rep.TotalMinutes)},
+		{"Daily Average", uiStyleWarn.Render(fmt.Sprintf("%.1f min/day", rep.AverageFocusPerDay))},
+	}
+	badge := renderBadge(fmt.Sprintf("LAST %d DAYS", rep.Days), uiPrimary)
+	fmt.Fprintln(a.Stdout, renderCard("Focus Stats", badge, lipgloss.JoinVertical(lipgloss.Left, renderKV(rows)), uiPrimary))
 	return nil
 }

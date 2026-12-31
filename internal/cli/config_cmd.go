@@ -11,12 +11,26 @@ import (
 
 func (a *App) runConfig(g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Manage local hihuu-cli configuration.
-
-Usage:
-  hihuu config show
-  hihuu config set [--api-url <url>] [--google-client-id <id>] [--device-name <name>]
-`)
+		a.printHelp(helpSpec{
+			Command: "config",
+			Summary: "Manage local hihuu-cli configuration.",
+			Usage:   "hihuu config <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"show", "Display current local CLI configuration"},
+						{"set", "Update device name, Google Client ID, or auto-sync"},
+					},
+				},
+			},
+			Examples: []string{
+				"hihuu config show",
+				`hihuu config set --device-name "Work Laptop"`,
+				"hihuu config set --auto-sync=true",
+			},
+			FooterHint: `Run "hihuu config <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 
@@ -29,11 +43,16 @@ Usage:
 		if g.jsonOutput {
 			return a.writeJSON(cfg)
 		}
+		autoSyncVal := uiStyleMuted.Render("disabled")
+		if cfg.AutoSync {
+			autoSyncVal = uiStyleSuccess.Render("enabled")
+		}
 		rows := [][2]string{
 			{"Config Dir", uiStyleValue.Render(a.Store.Dir)},
 			{"API URL", uiStyleValue.Render(cfg.APIURL)},
 			{"Google Client ID", uiStyleValue.Render(emptyDash(cfg.GoogleClientID))},
 			{"Device Name", uiStyleValue.Render(emptyDash(cfg.DeviceName))},
+			{"Auto Sync", autoSyncVal},
 		}
 		var hints []string
 		if strings.TrimSpace(cfg.DeviceName) == "" {
@@ -47,26 +66,25 @@ Usage:
 	case "set":
 		fs := flag.NewFlagSet("config set", flag.ContinueOnError)
 		fs.SetOutput(a.Stderr)
-		var apiURL, googleClientID, deviceName string
-		fs.StringVar(&apiURL, "api-url", "", "hihuu-backend base URL")
+		var googleClientID, deviceName string
+		var autoSync bool
 		fs.StringVar(&googleClientID, "google-client-id", "", "Google OAuth Web Application Client ID")
 		fs.StringVar(&deviceName, "device-name", "", "Device label recorded on CLI sessions")
+		fs.BoolVar(&autoSync, "auto-sync", false, "Automatically push TUI edits to cloud (true|false)")
 		if err := fs.Parse(args[1:]); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				return nil
 			}
 			return err
 		}
+		visited := make(map[string]bool)
+		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 
 		cfg, err := a.Store.LoadConfig()
 		if err != nil {
 			return err
 		}
 		changed := false
-		if strings.TrimSpace(apiURL) != "" {
-			cfg.APIURL = strings.TrimSpace(apiURL)
-			changed = true
-		}
 		if strings.TrimSpace(googleClientID) != "" {
 			cfg.GoogleClientID = strings.TrimSpace(googleClientID)
 			changed = true
@@ -75,16 +93,13 @@ Usage:
 			cfg.DeviceName = strings.TrimSpace(deviceName)
 			changed = true
 		}
+		if visited["auto-sync"] {
+			cfg.AutoSync = autoSync
+			changed = true
+		}
 		if !changed {
 			if !a.isInteractive(g) {
-				return errors.New("nothing to update: pass --api-url, --google-client-id, or --device-name")
-			}
-			newURL, err := a.promptText("Backend API URL", "https://hihuu-backend.example.workers.dev", cfg.APIURL, false)
-			if err != nil {
-				if errors.Is(err, ErrPromptCanceled) {
-					return nil
-				}
-				return err
+				return errors.New("nothing to update: pass --device-name, --google-client-id, or --auto-sync")
 			}
 			newDevice, err := a.promptText("Device Name", "my-laptop", cfg.DeviceName, false)
 			if err != nil {
@@ -100,16 +115,23 @@ Usage:
 				}
 				return err
 			}
-			if newURL != "" && newURL != cfg.APIURL {
-				cfg.APIURL = newURL
-				changed = true
-			}
 			if newDevice != cfg.DeviceName {
 				cfg.DeviceName = newDevice
 				changed = true
 			}
+			newAutoSync, err := a.promptConfirm("Enable automatic cloud sync in TUI?", cfg.AutoSync)
+			if err != nil {
+				if errors.Is(err, ErrPromptCanceled) {
+					return nil
+				}
+				return err
+			}
 			if newClientID != cfg.GoogleClientID {
 				cfg.GoogleClientID = newClientID
+				changed = true
+			}
+			if newAutoSync != cfg.AutoSync {
+				cfg.AutoSync = newAutoSync
 				changed = true
 			}
 			if !changed {
@@ -123,11 +145,16 @@ Usage:
 		if g.jsonOutput {
 			return a.writeJSON(cfg)
 		}
+		autoSyncVal := uiStyleMuted.Render("disabled")
+		if cfg.AutoSync {
+			autoSyncVal = uiStyleSuccess.Render("enabled")
+		}
 		rows := [][2]string{
 			{"Config Dir", uiStyleValue.Render(a.Store.Dir)},
 			{"API URL", uiStyleValue.Render(cfg.APIURL)},
 			{"Google Client ID", uiStyleValue.Render(emptyDash(cfg.GoogleClientID))},
 			{"Device Name", uiStyleValue.Render(emptyDash(cfg.DeviceName))},
+			{"Auto Sync", autoSyncVal},
 		}
 		_, err = fmt.Fprintln(a.Stdout, renderCard("Configuration Saved", renderBadge("SAVED", uiSuccess), renderKV(rows), uiSuccess))
 		return err

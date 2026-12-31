@@ -46,13 +46,27 @@ func (a *App) autoPushNative(g globalOpts, payload *model.BackupPayload, scope s
 
 func (a *App) runSync(ctx context.Context, g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(a.Stderr, `Synchronize local working copy with Hihuu cloud backup.
-
-Usage:
-  hihuu sync status
-  hihuu sync pull [--force] [--snapshot <snapshot-id>] [--native]
-  hihuu sync push [--force] [--native]
-`)
+		a.printHelp(helpSpec{
+			Command: "sync",
+			Summary: "Synchronize local working copy with Hihuu cloud backup.",
+			Usage:   "hihuu sync <subcommand> [flags]",
+			Groups: []helpGroup{
+				{
+					Title: "Subcommands",
+					Items: []helpItem{
+						{"status", "Compare local store against cloud backup"},
+						{"pull", "Download cloud backup to local store"},
+						{"push", "Upload local changes to Hihuu cloud"},
+					},
+				},
+			},
+			Examples: []string{
+				"hihuu sync status",
+				"hihuu sync pull",
+				"hihuu sync push --native",
+			},
+			FooterHint: `Run "hihuu sync <subcommand> --help" to see all flags for a subcommand.`,
+		})
 		return nil
 	}
 

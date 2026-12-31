@@ -52,10 +52,10 @@ func TestCLIHealthAndConfig(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	app, stdout, _ := newTestApp(t, "")
+	app, stdout, _ := newTestApp(t, srv.URL)
 	ctx := context.Background()
 
-	if err := app.Run(ctx, []string{"config", "set", "--api-url", srv.URL, "--google-client-id", "cid-1"}); err != nil {
+	if err := app.Run(ctx, []string{"config", "set", "--device-name", "TestBox", "--google-client-id", "cid-1"}); err != nil {
 		t.Fatalf("config set failed: %v", err)
 	}
 	stdout.Reset()

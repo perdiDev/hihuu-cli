@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"text/tabwriter"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/perdidev/hihuu-cli/internal/model"
 	"github.com/perdidev/hihuu-cli/internal/store"
 )
@@ -36,20 +36,25 @@ func (a *App) runSearch(g globalOpts, args []string) error {
 	fs.BoolVar(&includeArchived, "include-archived", false, "Include archived notes and habits")
 	fs.IntVar(&limit, "limit", 50, "Maximum results")
 	fs.Usage = func() {
-		fmt.Fprint(a.Stderr, `Search across local notes, journals, and habits.
-
-Usage:
-  hihuu search [flags] [query]
-
-Flags:
-  --type all|note|journal|habit   Restrict search to a single type
-  --tag <tag>                     Filter by tag
-  --mood <mood>                   Filter journals by mood
-  --from YYYY-MM-DD               Include items on/after date
-  --to YYYY-MM-DD                 Include items on/before date
-  --include-archived              Include archived notes and habits
-  --limit <n>                     Maximum results (default 50)
-`)
+		a.printHelp(helpSpec{
+			Command: "search",
+			Summary: "Search across local notes, journals, and habits.",
+			Usage:   "hihuu search [flags] [query]",
+			Flags: []helpItem{
+				{"--type <type>", "Restrict to all|note|journal|habit (default all)"},
+				{"--tag <tag>", "Filter by tag"},
+				{"--mood <mood>", "Filter journals by mood"},
+				{"--from YYYY-MM-DD", "Include items on/after date"},
+				{"--to YYYY-MM-DD", "Include items on/before date"},
+				{"--include-archived", "Include archived notes and habits"},
+				{"--limit <n>", "Maximum results (default 50)"},
+			},
+			Examples: []string{
+				`hihuu search "sprint"`,
+				`hihuu search --tag work --type note "release"`,
+				"hihuu search --mood great --from 2026-12-01",
+			},
+		})
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -254,11 +259,45 @@ Flags:
 		return nil
 	}
 
-	tw := tabwriter.NewWriter(a.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "TYPE\tID\tDATE\tTITLE\tSNIPPET")
+	rows := make([][]string, 0, len(hits))
 	for _, h := range hits {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-			h.Type, store.ShortID(h.ID), h.Date, truncate(h.Title, 32), truncate(h.Snippet, 44))
+		typeCell := uiStyleValue.Render(strings.ToUpper(h.Type))
+		switch h.Type {
+		case "note":
+			typeCell = uiStyleCmd.Render("NOTE")
+		case "journal":
+			typeCell = uiStyleSection.Render("JOURNAL")
+		case "habit":
+			typeCell = uiStyleSuccess.Render("HABIT")
+		}
+		dateCell := uiStyleMuted.Render("-")
+		if strings.TrimSpace(h.Date) != "" {
+			dateCell = uiStyleMuted.Render(h.Date)
+		}
+		rows = append(rows, []string{
+			typeCell,
+			uiStyleMuted.Render(store.ShortID(h.ID)),
+			dateCell,
+			highlightQueryMatch(truncate(h.Title, 32), query, uiStyleTitle),
+			highlightQueryMatch(truncate(h.Snippet, 44), query, uiStyleMuted),
+		})
 	}
-	return tw.Flush()
+	fmt.Fprint(a.Stdout, renderStyledTable([]string{"TYPE", "ID", "DATE", "TITLE", "SNIPPET"}, rows))
+	return nil
+}
+
+func highlightQueryMatch(text, query string, baseStyle lipgloss.Style) string {
+	if strings.TrimSpace(query) == "" || text == "" {
+		return baseStyle.Render(text)
+	}
+	lowText := strings.ToLower(text)
+	idx := strings.Index(lowText, query)
+	if idx < 0 {
+		return baseStyle.Render(text)
+	}
+	end := idx + len(query)
+	if end > len(text) {
+		return baseStyle.Render(text)
+	}
+	return baseStyle.Render(text[:idx]) + uiStyleWarn.Render(text[idx:end]) + baseStyle.Render(text[end:])
 }
