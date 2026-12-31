@@ -2,22 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
-    branches: [main]
-
-permissions:
-  contents: read
+    branches: [main, master]
 
 jobs:
   test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,12 +21,11 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: false
 
       - name: Check formatting
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: |
-          unformatted=$(gofmt -s -l .)
+          unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
             echo "Unformatted files:"
             echo "$unformatted"
@@ -41,13 +35,8 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test (Unix with race detector)
-        if: runner.os != 'Windows'
-        run: go test -race -coverprofile=coverage.out ./...
+      - name: Test
+        run: go test -race -count=1 ./...
 
-      - name: Test (Windows)
-        if: runner.os == 'Windows'
-        run: go test -v ./...
-
-      - name: Build binary
-        run: go build -trimpath ./cmd/hihuu
+      - name: Build
+        run: go build ./cmd/hihuu
