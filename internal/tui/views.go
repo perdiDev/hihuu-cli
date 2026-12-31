@@ -46,6 +46,8 @@ func (m Model) View() string {
 			body = m.renderFocus(w, bodyHeight)
 		case TabJournal:
 			body = m.renderJournal(w, bodyHeight)
+		case TabTodos:
+			body = m.renderTodos(w, bodyHeight)
 		}
 	}
 
@@ -71,9 +73,16 @@ func (m Model) renderHeader(width int) string {
 	}
 	tabRow := strings.Join(tabs, " ")
 
-	syncBadge := styleBadgeClean.Render("● Synced")
-	if m.dirty {
+	var syncBadge string
+	switch {
+	case m.syncing:
+		syncBadge = styleWarn.Render("● Syncing...")
+	case !m.authenticated:
+		syncBadge = styleMuted.Render("● Offline")
+	case m.dirty:
 		syncBadge = styleBadgeDirty.Render("● Unsynced")
+	default:
+		syncBadge = styleBadgeClean.Render("● Synced")
 	}
 
 	left := title + "  " + tabRow
@@ -91,24 +100,33 @@ func (m Model) renderToday(width, height int) string {
 
 	doneHabits := 0
 	var habitLines []string
-	for _, h := range habits {
+	activeHabitIdx := clampIndex(m.habitCursor, len(habits))
+	for i, h := range habits {
 		idx := store.FindHabitLog(m.payload.HabitLogs, h.ID, dk)
 		done := idx != -1 && bool(m.payload.HabitLogs[idx].IsCompleted)
 		if done {
 			doneHabits++
 		}
-		mark := styleMuted.Render("[ ]")
-		if done {
-			mark = styleSuccess.Render("[x]")
-		}
 		streak := store.ComputeHabitStreak(h, m.payload.HabitLogs, now)
-		habitLines = append(habitLines, fmt.Sprintf("%s %s %s", mark, truncateText(h.Title, 28), styleMuted.Render(fmt.Sprintf("(%dd streak)", streak.Current))))
+		if i == activeHabitIdx {
+			box := "[ ]"
+			if done {
+				box = "[x]"
+			}
+			row := fmt.Sprintf("▸ %s %s (%dd streak)", box, truncateText(h.Title, 24), streak.Current)
+			habitLines = append(habitLines, styleSelectedItem.Render(row))
+		} else {
+			mark := styleMuted.Render("[ ]")
+			if done {
+				mark = styleSuccess.Render("[x]")
+			}
+			habitLines = append(habitLines, fmt.Sprintf("  %s %s %s", mark, truncateText(h.Title, 24), styleMuted.Render(fmt.Sprintf("(%dd streak)", streak.Current))))
+		}
 	}
 	if len(habitLines) == 0 {
-		habitLines = append(habitLines, styleMuted.Render("No habits yet. Press 3 then 'n' to add one."))
+		habitLines = append(habitLines, styleMuted.Render("No habits yet. Press 3gt then 'o' to add one."))
 	}
 
-	// Focus minutes today and 7d
 	todayMins, weekMins := 0, 0
 	weekCutoff := now.AddDate(0, 0, -6)
 	for _, s := range m.payload.FocusSessions {
@@ -123,7 +141,6 @@ func (m Model) renderToday(width, height int) string {
 		}
 	}
 
-	// Pinned notes
 	var pinnedLines []string
 	for _, n := range m.visibleNotes() {
 		if !bool(n.IsPinned) {
@@ -138,8 +155,7 @@ func (m Model) renderToday(width, height int) string {
 		pinnedLines = append(pinnedLines, styleMuted.Render("No pinned notes."))
 	}
 
-	// Today's journal
-	journalSummary := styleMuted.Render("No journal entry for today yet. Press 5 then 'n'.")
+	journalSummary := styleMuted.Render("No journal entry for today yet. Press 6gt then 'o'.")
 	for _, j := range m.visibleJournals() {
 		if j.DateKey == dk {
 			title := j.Title
@@ -161,22 +177,103 @@ func (m Model) renderToday(width, height int) string {
 	}
 	panelH := max(1, height-2)
 
+	var todoSummaryHeader string
+	var todoSummaryLines []string
+	switch {
+	case !m.authenticated || m.onLoadTodos == nil:
+		todoSummaryHeader = "Todos"
+		todoSummaryLines = append(todoSummaryLines, styleMuted.Render("Sign in (:login) to view Google Tasks."))
+	case m.todosLoading && !m.todosLoaded:
+		todoSummaryHeader = "Todos"
+		todoSummaryLines = append(todoSummaryLines, styleWarn.Render("Loading Google Tasks..."))
+	case m.todosErr != "":
+		todoSummaryHeader = "Todos"
+		todoSummaryLines = append(todoSummaryLines, styleMuted.Render("Todos unavailable. Press 2gt then R to retry."))
+	default:
+		pending := 0
+		overdue := 0
+		dueToday := 0
+		for _, td := range m.visibleTodos() {
+			if td.IsCompleted {
+				continue
+			}
+			pending++
+			if td.Due != "" {
+				if td.Due < dk {
+					overdue++
+				} else if td.Due == dk {
+					dueToday++
+				}
+			}
+			if len(todoSummaryLines) < 4 {
+				prefix := "[ ]"
+				if tag := td.Priority.Tag(); tag != "" {
+					prefix += " " + tag
+				}
+				dueBadge := ""
+				if td.Due != "" {
+					if td.Due < dk {
+						dueBadge = " " + styleDanger.Render("overdue:"+td.Due)
+					} else if td.Due == dk {
+						dueBadge = " " + styleWarn.Render("today")
+					} else {
+						dueBadge = " " + styleMuted.Render(td.Due)
+					}
+				}
+				todoSummaryLines = append(todoSummaryLines, fmt.Sprintf("%s %s%s", prefix, truncateText(td.Title, max(16, colWidth-22)), dueBadge))
+			}
+		}
+		todoSummaryHeader = fmt.Sprintf("Todos (%d pending)", pending)
+		var badges []string
+		if overdue > 0 {
+			badges = append(badges, styleDanger.Render(fmt.Sprintf("%d overdue", overdue)))
+		}
+		if dueToday > 0 {
+			badges = append(badges, styleWarn.Render(fmt.Sprintf("%d due today", dueToday)))
+		}
+		if len(badges) > 0 {
+			todoSummaryLines = append([]string{strings.Join(badges, "  •  ")}, todoSummaryLines...)
+		}
+		if pending == 0 {
+			todoSummaryLines = append(todoSummaryLines, styleSuccess.Render("All caught up! Press 2gt to manage todos."))
+		}
+	}
+
 	leftCard := stylePanel.Width(colWidth).Height(panelH).Render(strings.Join([]string{
 		styleSectionTitle.Render(fmt.Sprintf("Habits Today (%d/%d) — %s", doneHabits, len(habits), dk)),
 		"",
 		strings.Join(habitLines, "\n"),
+		"",
+		styleSectionTitle.Render(todoSummaryHeader),
+		strings.Join(todoSummaryLines, "\n"),
 	}, "\n"))
 
-	rightCard := stylePanel.Width(colWidth).Height(panelH).Render(strings.Join([]string{
+	rightBlocks := []string{
 		styleSectionTitle.Render("Focus Summary"),
 		fmt.Sprintf("Today: %s   Last 7d: %s", styleSuccess.Render(fmt.Sprintf("%dm", todayMins)), styleWarn.Render(fmt.Sprintf("%dm", weekMins))),
+	}
+	if len(m.calendarEvents) > 0 {
+		var calLines []string
+		limit := min(4, len(m.calendarEvents))
+		for i := 0; i < limit; i++ {
+			ev := m.calendarEvents[i]
+			when := "All day"
+			if !ev.AllDay {
+				when = ev.Start.In(now.Location()).Format("15:04")
+			}
+			calLines = append(calLines, fmt.Sprintf("%s %s", styleWarn.Render(when), truncateText(ev.Summary, max(16, colWidth-14))))
+		}
+		rightBlocks = append(rightBlocks, "", styleSectionTitle.Render(fmt.Sprintf("Today's Agenda (%d)", len(m.calendarEvents))), strings.Join(calLines, "\n"))
+	}
+	rightBlocks = append(rightBlocks,
 		"",
 		styleSectionTitle.Render("Pinned Notes"),
 		strings.Join(pinnedLines, "\n"),
 		"",
 		styleSectionTitle.Render("Today's Journal"),
 		journalSummary,
-	}, "\n"))
+	)
+	rightCard := stylePanel.Width(colWidth).Height(panelH).Render(strings.Join(rightBlocks, "\n"))
 
 	return lipgloss.JoinHorizontal(lipgloss.Top, leftCard, " ", rightCard)
 }
@@ -200,7 +297,7 @@ func (m Model) renderNotes(width, height int) string {
 	listLines = append(listLines, styleSectionTitle.Render(header), "")
 
 	if len(notes) == 0 {
-		listLines = append(listLines, styleMuted.Render("No notes. Press 'n' to create one."))
+		listLines = append(listLines, styleMuted.Render("No notes. Press 'o' to create one."))
 	} else {
 		maxRows := height - 5
 		if maxRows < 5 {
@@ -239,25 +336,43 @@ func (m Model) renderNotes(width, height int) string {
 		}
 		detailLines = append(detailLines, "")
 		if strings.TrimSpace(n.Content) != "" {
-			detailLines = append(detailLines, n.Content)
+			detailLines = append(detailLines, strings.Split(n.Content, "\n")...)
 		}
 		if len(n.Checklist.Value) > 0 {
-			detailLines = append(detailLines, "", styleSectionTitle.Render("Checklist"))
-			for _, item := range n.Checklist.Value {
+			checkTitle := "Checklist"
+			if m.activePane == paneDetail {
+				checkTitle = "Checklist  " + styleMuted.Render("(j/k: select • Space/x: toggle)")
+			}
+			detailLines = append(detailLines, "", styleSectionTitle.Render(checkTitle))
+			activeIdx := clampIndex(m.noteCheckCursor, len(n.Checklist.Value))
+			for idx, item := range n.Checklist.Value {
 				box := "[ ]"
 				if item.IsDone {
 					box = "[x]"
 				}
-				detailLines = append(detailLines, fmt.Sprintf("  %s %s", box, item.Text))
+				rowText := fmt.Sprintf("%s %s", box, item.Text)
+				if m.activePane == paneDetail && idx == activeIdx {
+					detailLines = append(detailLines, styleSelectedItem.Width(max(12, rightW-4)).Render("▸ "+rowText))
+				} else if item.IsDone {
+					detailLines = append(detailLines, styleSuccess.Render("  "+rowText))
+				} else {
+					detailLines = append(detailLines, "  "+rowText)
+				}
 			}
 		}
 	} else {
 		detailLines = append(detailLines, styleMuted.Render("Select a note to preview."))
 	}
 
+	detailLines = sliceFromScroll(detailLines, m.detailScroll)
+
 	panelH := max(1, height-2)
-	left := stylePanelFocused.Width(leftW).Height(panelH).Render(strings.Join(listLines, "\n"))
-	right := stylePanel.Width(rightW).Height(panelH).Render(strings.Join(detailLines, "\n"))
+	leftStyle, rightStyle := stylePanelFocused, stylePanel
+	if m.activePane == paneDetail {
+		leftStyle, rightStyle = stylePanel, stylePanelFocused
+	}
+	left := leftStyle.Width(leftW).Height(panelH).Render(strings.Join(listLines, "\n"))
+	right := rightStyle.Width(rightW).Height(panelH).Render(strings.Join(detailLines, "\n"))
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
 }
 
@@ -267,12 +382,25 @@ func (m Model) renderHabits(width, height int) string {
 	dk := store.DateKey(now)
 
 	var lines []string
-	lines = append(lines, styleSectionTitle.Render(fmt.Sprintf("Habits — %s (%d active)", dk, len(habits))), "")
+	header := fmt.Sprintf("Habits — %s (%d active)", dk, len(habits))
+	if m.filter != "" {
+		header += fmt.Sprintf(" [/%s]", m.filter)
+	}
+	lines = append(lines, styleSectionTitle.Render(header), "")
 
 	if len(habits) == 0 {
-		lines = append(lines, styleMuted.Render("No habits yet. Press 'n' to create one."))
+		lines = append(lines, styleMuted.Render("No habits yet. Press 'o' to create one."))
 	} else {
-		for i, h := range habits {
+		maxRows := height - 5
+		if maxRows < 5 {
+			maxRows = 5
+		}
+		start := 0
+		if m.habitCursor >= maxRows {
+			start = m.habitCursor - maxRows + 1
+		}
+		for i := start; i < len(habits) && i < start+maxRows; i++ {
+			h := habits[i]
 			target := h.TargetCount
 			if target < 1 {
 				target = 1
@@ -321,7 +449,6 @@ func (m Model) renderFocus(width, height int) string {
 
 	timerBox := styleTimerBig.Render(fmt.Sprintf("%02d:%02d", mins, secs))
 
-	// Recent sessions
 	sessions := append([]model.FocusSession(nil), m.payload.FocusSessions...)
 	slices.SortFunc(sessions, func(a, b model.FocusSession) int {
 		if a.CompletedAt.Time.After(b.CompletedAt.Time) {
@@ -346,12 +473,17 @@ func (m Model) renderFocus(width, height int) string {
 		}
 	}
 
+	taskBanner := styleMuted.Render("Task: (none — press 't' to set, or 'f' on a Todo)")
+	if strings.TrimSpace(m.focusTaskTitle) != "" {
+		taskBanner = styleWarn.Render("Task: " + m.focusTaskTitle)
+	}
 	content := strings.Join([]string{
 		styleSectionTitle.Render(fmt.Sprintf("Focus Timer — Mode: %s (%dm)", m.focusMode, m.focusMinutes)) + "  " + stateLabel,
+		taskBanner,
 		"",
 		timerBox,
 		"",
-		styleMuted.Render("Space/Enter: start/pause  •  m: switch mode  •  +/-: adjust 5m  •  r: reset  •  s: save now"),
+		styleMuted.Render("Space/Enter: start/pause  •  t: set task  •  m: mode  •  [N]+/-: mins  •  r: reset  •  s: save"),
 		"",
 		strings.Join(recent, "\n"),
 	}, "\n")
@@ -378,7 +510,7 @@ func (m Model) renderJournal(width, height int) string {
 	listLines = append(listLines, styleSectionTitle.Render(header), "")
 
 	if len(entries) == 0 {
-		listLines = append(listLines, styleMuted.Render("No entries. Press 'n' to write one."))
+		listLines = append(listLines, styleMuted.Render("No entries. Press 'o' to write one."))
 	} else {
 		maxRows := height - 5
 		if maxRows < 5 {
@@ -417,97 +549,291 @@ func (m Model) renderJournal(width, height int) string {
 		}
 		detailLines = append(detailLines, styleMuted.Render(meta), "")
 		if strings.TrimSpace(j.Content) != "" {
-			detailLines = append(detailLines, j.Content)
+			detailLines = append(detailLines, strings.Split(j.Content, "\n")...)
 		}
 	} else {
 		detailLines = append(detailLines, styleMuted.Render("Select an entry to read."))
 	}
 
+	detailLines = sliceFromScroll(detailLines, m.detailScroll)
+
 	panelH := max(1, height-2)
-	left := stylePanelFocused.Width(leftW).Height(panelH).Render(strings.Join(listLines, "\n"))
-	right := stylePanel.Width(rightW).Height(panelH).Render(strings.Join(detailLines, "\n"))
+	leftStyle, rightStyle := stylePanelFocused, stylePanel
+	if m.activePane == paneDetail {
+		leftStyle, rightStyle = stylePanel, stylePanelFocused
+	}
+	left := leftStyle.Width(leftW).Height(panelH).Render(strings.Join(listLines, "\n"))
+	right := rightStyle.Width(rightW).Height(panelH).Render(strings.Join(detailLines, "\n"))
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
+}
+
+func (m Model) renderTodos(width, height int) string {
+	todos := m.visibleTodos()
+	var lines []string
+	header := fmt.Sprintf("Todos (%d)", len(todos))
+	if strings.TrimSpace(m.todoListTitle) != "" {
+		header = fmt.Sprintf("Todos — %s (%d)", m.todoListTitle, len(todos))
+	}
+	if len(m.todoLists) > 1 {
+		header += fmt.Sprintf(" [%d/%d] (L: switch)", m.todoListIdx+1, len(m.todoLists))
+	}
+	if m.filter != "" {
+		header += fmt.Sprintf(" [/%s]", m.filter)
+	}
+	lines = append(lines, styleSectionTitle.Render(header), "")
+
+	switch {
+	case !m.authenticated || m.onLoadTodos == nil:
+		lines = append(lines,
+			styleMuted.Render("Google Tasks requires an active Hihuu login."),
+			styleMuted.Render("Run :login in the command bar, then authorize with `hihuu integrations authorize google_tasks`."),
+		)
+	case m.todosLoading:
+		lines = append(lines, styleWarn.Render("Loading Google Tasks..."))
+	case m.todosErr != "":
+		lines = append(lines,
+			styleDanger.Render("Unable to load todos: "+m.todosErr),
+			styleMuted.Render("Press R to retry, or run `hihuu integrations authorize google_tasks`."),
+		)
+	case len(todos) == 0:
+		lines = append(lines, styleMuted.Render("No todos yet. Press 'o' to add one or R to refresh."))
+	default:
+		maxRows := height - 5
+		if maxRows < 5 {
+			maxRows = 5
+		}
+		start := 0
+		if m.todoCursor >= maxRows {
+			start = m.todoCursor - maxRows + 1
+		}
+		for i := start; i < len(todos) && i < start+maxRows; i++ {
+			td := todos[i]
+			box := "[ ]"
+			if td.IsCompleted {
+				box = "[x]"
+			}
+			var meta []string
+			if tag := td.Priority.Tag(); tag != "" {
+				meta = append(meta, tag)
+			}
+			if td.IsStarred {
+				meta = append(meta, "★")
+			}
+			if td.Due != "" {
+				due := td.Due
+				if td.DueTime != "" {
+					due += " " + td.DueTime
+				}
+				meta = append(meta, "due:"+due)
+			}
+			suffix := ""
+			if len(meta) > 0 {
+				suffix = "  " + strings.Join(meta, " ")
+			}
+			row := fmt.Sprintf("%s %s%s", box, truncateText(td.Title, max(20, width-len(suffix)-14)), suffix)
+			if i == m.todoCursor {
+				lines = append(lines, styleSelectedItem.Width(width-6).Render(row))
+			} else if td.IsCompleted {
+				lines = append(lines, styleSuccess.Render(" "+row))
+			} else {
+				lines = append(lines, styleNormalItem.Render(row))
+			}
+		}
+	}
+
+	return stylePanelFocused.Width(width - 2).Height(max(1, height-2)).Render(strings.Join(lines, "\n"))
 }
 
 func (m Model) renderModal(width, height int) string {
 	var title string
 	var body string
 	switch m.modal {
-	case modalFilter:
-		title = "Filter"
-		body = m.filterInput.View() + "\n\n" + styleMuted.Render("Enter: apply  •  Esc: cancel")
 	case modalAddHabit:
 		title = "New Habit"
-		body = "Title:\n" + m.titleInput.View() + "\n\n" + styleMuted.Render("Enter: save  •  Esc: cancel")
+		body = "Title:\n" + m.titleInput.View() + "\n\n" + styleMuted.Render("Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
+	case modalEditHabit:
+		title = "Edit Habit"
+		body = "Title:\n" + m.titleInput.View() + "\n\n" + styleMuted.Render("Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
 	case modalAddNote:
 		title = "New Note"
-		body = "Title:\n" + m.titleInput.View() + "\n\nContent:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab: next field  •  Enter: save  •  Esc: cancel")
+		body = "Title:\n" + m.titleInput.View() + "\n\nContent:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab/Ctrl+n: next field  •  Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
+	case modalEditNote:
+		title = "Edit Note"
+		body = "Title:\n" + m.titleInput.View() + "\n\nContent:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab/Ctrl+n: next field  •  Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
 	case modalAddJournal:
 		title = "New Journal Entry (" + store.DateKey(m.now()) + ")"
-		body = "Title:\n" + m.titleInput.View() + "\n\nReflection:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab: next field  •  Enter: save  •  Esc: cancel")
+		body = "Title:\n" + m.titleInput.View() + "\n\nReflection:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab/Ctrl+n: next field  •  Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
+	case modalEditJournal:
+		title = "Edit Journal Entry"
+		body = "Title:\n" + m.titleInput.View() + "\n\nReflection:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab/Ctrl+n: next field  •  Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
+	case modalAddTodo:
+		title = "New Todo (Google Tasks)"
+		body = "Title:\n" + m.titleInput.View() + "\n\nNotes:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab/Ctrl+n: next field  •  Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
+	case modalEditTodo:
+		title = "Edit Todo (Google Tasks)"
+		body = "Title:\n" + m.titleInput.View() + "\n\nNotes:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab/Ctrl+n: next field  •  Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
+	case modalFocusTask:
+		title = "Focus Task Label"
+		body = "Task:\n" + m.titleInput.View() + "\n\n" + styleMuted.Render("Enter/Ctrl+s: save  •  Esc/Ctrl+[: cancel")
+	case modalPalette:
+		title = "Command Palette (Ctrl+p)"
+		entries := m.paletteEntries(m.titleInput.Value())
+		maxVisible := 10
+		var rows []string
+		if len(entries) == 0 {
+			rows = append(rows, styleMuted.Render("No matching items or actions."))
+		} else {
+			cur := clampIndex(m.paletteCursor, len(entries))
+			start := 0
+			if cur >= maxVisible {
+				start = cur - maxVisible + 1
+			}
+			for i := start; i < len(entries) && i < start+maxVisible; i++ {
+				e := entries[i]
+				line := fmt.Sprintf("[%-7s] %s", e.Kind, truncateText(e.Title, 34))
+				if e.Subtitle != "" {
+					line += "  " + truncateText(e.Subtitle, 16)
+				}
+				if i == cur {
+					rows = append(rows, styleSelectedItem.Width(min(62, width-10)).Render("▸ "+line))
+				} else {
+					rows = append(rows, "  "+line)
+				}
+			}
+		}
+		body = m.titleInput.View() + "\n\n" + strings.Join(rows, "\n") + "\n\n" + styleMuted.Render("↑/↓ or Ctrl+j/k: select  •  Enter: jump/run  •  Esc: close")
 	}
-	box := styleModal.Width(min(56, width-4)).Render(styleSectionTitle.Render(title) + "\n\n" + body)
+	modalW := min(56, width-4)
+	if m.modal == modalPalette {
+		modalW = min(68, width-4)
+	}
+	box := styleModal.Width(modalW).Render(styleSectionTitle.Render(title) + "\n\n" + body)
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
+
+
 func (m Model) renderHelp(width, height int) string {
 	lines := []string{
-		styleSectionTitle.Render("Keyboard Shortcuts"),
+		styleSectionTitle.Render("Keyboard Shortcuts (Neovim Mode)"),
 		"",
-		"Global:",
-		"  1-5 / Tab / h,l   Switch tabs (Today, Notes, Habits, Focus, Journal)",
-		"  R                 Reload local store from disk",
-		"  ?                 Toggle this help screen",
-		"  q / Ctrl+C        Quit",
+		"Motions & Count Prefix:",
+		"  [N]j / [N]k       Move down / up (e.g. 5j, 3k)",
+		"  gg / [N]G / 0     Jump to top / bottom / line N",
+		"  Ctrl+d / Ctrl+u   Half-page down / up",
+		"  Ctrl+f / Ctrl+b   Full-page down / up",
 		"",
-		"Notes & Journal:",
-		"  j/k or ↑/↓        Move selection",
-		"  n                 Create new note / journal entry",
-		"  p                 Pin / unpin note (Notes tab)",
-		"  d                 Move selected item to trash",
-		"  /                 Filter list (Esc to clear)",
+		"Tabs & Split Panes:",
+		"  gt / gT           Next / previous tab (Tab / Shift+Tab also work)",
+		"  [1-6]gt           Jump directly to tab 1..6 (Today..Journal)",
+		"  Ctrl+w h / l / w  Focus list / detail pane / toggle split (Notes & Journal)",
+		"  h / l             Switch pane (Notes/Journal) or switch tab (other views)",
 		"",
-		"Habits:",
-		"  Space / Enter     Check-in today (+step or toggle)",
-		"  u                 Undo today's check-in",
-		"  n                 Create new habit",
+		"Search, Sync & Command-Line:",
+		"  Ctrl+p            Global Command Palette (fuzzy jump across all tabs & actions)",
+		"  /                 Inline search/filter",
+		"  n / N             Next / previous search match (supports count)",
+		"  S                 Sync local store with Hihuu cloud",
+		"  :                 Commands (:q, :w, :wq, :e, :sync, :push, :pull, :login, :list, :noh, :tab, :1..:6, :new, :edit, :edit!, :help)",
+		"  Esc / Ctrl+[      Cancel pending key, close modal/bar, or clear filter",
+		"",
+		"Editing & Actions:",
+		"  o / a             Create new item (Note, Habit, Journal, Todo)",
+		"  e / i             Quick-edit selected item in modal",
+		"  E / :edit!        Open selected Note or Journal in $EDITOR (nvim/vi)",
+		"  dd                Move selected Note/Journal to trash or delete Todo",
+		"  u                 Undo last trash (Notes/Journal) or today's check-in (Habits)",
+		"  yy                Yank selected item to register",
+		"  p                 Pin / unpin note (Notes) or cycle priority (Todos)",
+		"  L / :list         Switch Google Tasks list (Todos tab)",
+		"  t / T             Set Todo due date to today (toggle) / tomorrow (Todos tab)",
+		"  Space / Enter / x Toggle checklist item (Notes detail), check-in (Habits), toggle Todo, or Start/Pause (Focus)",
 		"",
 		"Focus Timer:",
-		"  Space / Enter     Start / Pause timer",
 		"  m                 Cycle mode (focus / shortBreak / longBreak)",
-		"  + / -             Increase / decrease duration by 5m",
-		"  r                 Reset timer",
-		"  s                 Save session immediately",
+		"  [N]+ / [N]-       Increase / decrease duration by 5m (×N)",
+		"  t                 Set / clear active focus task label",
+		"  f (on Todos)      Start Focus timer bound to selected Todo",
+		"  r / s             Reset timer / save session immediately",
 		"",
-		styleMuted.Render("Press ? or Esc to close help."),
+		"Insert Mode (Modals & Command Bar):",
+		"  Ctrl+w / Ctrl+u   Delete previous word / clear to start of line",
+		"  Ctrl+a / Ctrl+e   Jump to start / end of line",
+		"  Ctrl+n / Ctrl+p   Switch form fields (Tab / Shift+Tab also work)",
+		"  Ctrl+s / Enter    Save  •  Esc / Ctrl+[  Cancel",
+		"",
+		styleMuted.Render("Use j/k/Ctrl+d/Ctrl+u/gg/G to scroll  •  Press ?, q, or Esc to close help."),
 	}
-	return stylePanelFocused.Width(width - 2).Height(max(1, height-2)).Render(strings.Join(lines, "\n"))
+	visible := sliceFromScroll(lines, m.helpScroll)
+	return stylePanelFocused.Width(width - 2).Height(max(1, height-2)).Render(strings.Join(visible, "\n"))
 }
 
 func (m Model) renderFooter(width int) string {
+	var badge string
+	switch m.mode {
+	case modeInsert:
+		badge = styleModeInsert.Render("INSERT")
+	case modeCommand:
+		badge = styleModeCommand.Render("COMMAND")
+	case modeSearch:
+		badge = styleModeSearch.Render("SEARCH")
+	default:
+		badge = styleModeNormal.Render("NORMAL")
+	}
+
+	if m.mode == modeCommand {
+		return lipgloss.NewStyle().Width(width).Render(badge + " :" + m.cmdInput.View())
+	}
+	if m.mode == modeSearch {
+		return lipgloss.NewStyle().Width(width).Render(badge + " /" + m.cmdInput.View())
+	}
+
 	var hints string
 	switch m.activeTab {
 	case TabToday:
-		hints = "1-5/Tab: tabs • R: reload • ?: help • q: quit"
+		hints = "j/k • x/Space: check-in • ^P: palette • gt/gT: tabs • o: new • S: sync • ?: help"
 	case TabNotes:
-		hints = "j/k: nav • n: new • p: pin • d: trash • /: filter • ?: help • q: quit"
+		hints = "[N]j/k • ^Ww: pane/checklist • o: new • e: edit • E: nvim • dd: trash • u: undo • /: search • :sync"
 	case TabHabits:
-		hints = "j/k: nav • Space: check-in • u: undo • n: new • ?: help • q: quit"
+		hints = "[N]j/k/gg/G • x/Space: check-in • u: undo • o: new • e: edit • /: search • :sync"
 	case TabFocus:
-		hints = "Space: start/pause • m: mode • +/-: mins • r: reset • s: save • ?: help • q: quit"
+		hints = "Space: start/pause • t: task • m: mode • [N]+/-: mins • r: reset • s: save • :sync"
 	case TabJournal:
-		hints = "j/k: nav • n: new • d: trash • /: filter • ?: help • q: quit"
+		hints = "[N]j/k • ^Ww: pane • o: new • e: edit • E: nvim • dd: trash • u: undo • /: search • :sync"
+	case TabTodos:
+		hints = "[N]j/k • x: toggle • f: focus • o: new • e: edit • p: prio • t/T: due • L: list • dd: del"
 	}
 
-	status := styleHelpBar.Render(hints)
+	left := badge + " "
 	if m.statusMsg != "" {
 		msgStyle := styleStatusBar
 		if m.statusErr {
 			msgStyle = styleDanger
 		}
-		status = msgStyle.Render(m.statusMsg) + "  " + status
+		left += msgStyle.Render(m.statusMsg) + "  "
 	}
-	return lipgloss.NewStyle().Width(width).Render(status)
+	left += styleHelpBar.Render(hints)
+
+	if pending := m.pendingIndicator(); pending != "" {
+		right := stylePendingKeys.Render(pending)
+		gap := width - lipgloss.Width(left) - lipgloss.Width(right)
+		if gap < 2 {
+			gap = 2
+		}
+		return lipgloss.NewStyle().Width(width).Render(left + strings.Repeat(" ", gap) + right)
+	}
+
+	return lipgloss.NewStyle().Width(width).Render(left)
+}
+
+func sliceFromScroll(lines []string, scroll int) []string {
+	if len(lines) == 0 || scroll <= 0 {
+		return lines
+	}
+	if scroll >= len(lines) {
+		return lines[len(lines)-1:]
+	}
+	return lines[scroll:]
 }
 
 func progressBar(val, target, width int) string {
