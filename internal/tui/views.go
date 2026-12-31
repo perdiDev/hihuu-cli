@@ -22,16 +22,19 @@ func (m Model) View() string {
 	}
 
 	header := m.renderHeader(w)
+	footer := m.renderFooter(w)
+
+	bodyHeight := h - lipgloss.Height(header) - lipgloss.Height(footer)
+	if bodyHeight < 1 {
+		bodyHeight = 1
+	}
+
 	var body string
 	if m.showHelp {
-		body = m.renderHelp(w)
+		body = m.renderHelp(w, bodyHeight)
 	} else if m.modal != modalNone {
-		body = m.renderModal(w)
+		body = m.renderModal(w, bodyHeight)
 	} else {
-		bodyHeight := h - 6
-		if bodyHeight < 8 {
-			bodyHeight = 8
-		}
 		switch m.activeTab {
 		case TabToday:
 			body = m.renderToday(w, bodyHeight)
@@ -46,7 +49,12 @@ func (m Model) View() string {
 		}
 	}
 
-	footer := m.renderFooter(w)
+	body = lipgloss.NewStyle().
+		Width(w).
+		Height(bodyHeight).
+		MaxHeight(bodyHeight).
+		Render(body)
+
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
 }
 
@@ -151,14 +159,15 @@ func (m Model) renderToday(width, height int) string {
 	if colWidth < 28 {
 		colWidth = 28
 	}
+	panelH := max(1, height-2)
 
-	leftCard := stylePanel.Width(colWidth).Render(strings.Join([]string{
+	leftCard := stylePanel.Width(colWidth).Height(panelH).Render(strings.Join([]string{
 		styleSectionTitle.Render(fmt.Sprintf("Habits Today (%d/%d) — %s", doneHabits, len(habits), dk)),
 		"",
 		strings.Join(habitLines, "\n"),
 	}, "\n"))
 
-	rightCard := stylePanel.Width(colWidth).Render(strings.Join([]string{
+	rightCard := stylePanel.Width(colWidth).Height(panelH).Render(strings.Join([]string{
 		styleSectionTitle.Render("Focus Summary"),
 		fmt.Sprintf("Today: %s   Last 7d: %s", styleSuccess.Render(fmt.Sprintf("%dm", todayMins)), styleWarn.Render(fmt.Sprintf("%dm", weekMins))),
 		"",
@@ -246,8 +255,9 @@ func (m Model) renderNotes(width, height int) string {
 		detailLines = append(detailLines, styleMuted.Render("Select a note to preview."))
 	}
 
-	left := stylePanelFocused.Width(leftW).Height(height - 2).Render(strings.Join(listLines, "\n"))
-	right := stylePanel.Width(rightW).Height(height - 2).Render(strings.Join(detailLines, "\n"))
+	panelH := max(1, height-2)
+	left := stylePanelFocused.Width(leftW).Height(panelH).Render(strings.Join(listLines, "\n"))
+	right := stylePanel.Width(rightW).Height(panelH).Render(strings.Join(detailLines, "\n"))
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
 }
 
@@ -296,7 +306,7 @@ func (m Model) renderHabits(width, height int) string {
 		}
 	}
 
-	return stylePanelFocused.Width(width - 2).Height(height - 2).Render(strings.Join(lines, "\n"))
+	return stylePanelFocused.Width(width - 2).Height(max(1, height-2)).Render(strings.Join(lines, "\n"))
 }
 
 func (m Model) renderFocus(width, height int) string {
@@ -346,7 +356,7 @@ func (m Model) renderFocus(width, height int) string {
 		strings.Join(recent, "\n"),
 	}, "\n")
 
-	return stylePanelFocused.Width(width - 2).Height(height - 2).Render(content)
+	return stylePanelFocused.Width(width - 2).Height(max(1, height-2)).Render(content)
 }
 
 func (m Model) renderJournal(width, height int) string {
@@ -413,12 +423,13 @@ func (m Model) renderJournal(width, height int) string {
 		detailLines = append(detailLines, styleMuted.Render("Select an entry to read."))
 	}
 
-	left := stylePanelFocused.Width(leftW).Height(height - 2).Render(strings.Join(listLines, "\n"))
-	right := stylePanel.Width(rightW).Height(height - 2).Render(strings.Join(detailLines, "\n"))
+	panelH := max(1, height-2)
+	left := stylePanelFocused.Width(leftW).Height(panelH).Render(strings.Join(listLines, "\n"))
+	right := stylePanel.Width(rightW).Height(panelH).Render(strings.Join(detailLines, "\n"))
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
 }
 
-func (m Model) renderModal(width int) string {
+func (m Model) renderModal(width, height int) string {
 	var title string
 	var body string
 	switch m.modal {
@@ -436,10 +447,10 @@ func (m Model) renderModal(width int) string {
 		body = "Title:\n" + m.titleInput.View() + "\n\nReflection:\n" + m.bodyInput.View() + "\n\n" + styleMuted.Render("Tab: next field  •  Enter: save  •  Esc: cancel")
 	}
 	box := styleModal.Width(min(56, width-4)).Render(styleSectionTitle.Render(title) + "\n\n" + body)
-	return "\n" + box + "\n"
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
-func (m Model) renderHelp(width int) string {
+func (m Model) renderHelp(width, height int) string {
 	lines := []string{
 		styleSectionTitle.Render("Keyboard Shortcuts"),
 		"",
@@ -470,7 +481,7 @@ func (m Model) renderHelp(width int) string {
 		"",
 		styleMuted.Render("Press ? or Esc to close help."),
 	}
-	return stylePanelFocused.Width(width - 2).Render(strings.Join(lines, "\n"))
+	return stylePanelFocused.Width(width - 2).Height(max(1, height-2)).Render(strings.Join(lines, "\n"))
 }
 
 func (m Model) renderFooter(width int) string {
@@ -496,7 +507,7 @@ func (m Model) renderFooter(width int) string {
 		}
 		status = msgStyle.Render(m.statusMsg) + "  " + status
 	}
-	return status
+	return lipgloss.NewStyle().Width(width).Render(status)
 }
 
 func progressBar(val, target, width int) string {

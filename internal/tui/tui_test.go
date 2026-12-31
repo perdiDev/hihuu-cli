@@ -234,3 +234,41 @@ func TestFocusTimerWorkflow(t *testing.T) {
 		t.Fatalf("expected 1 saved 5m focus session, got %+v err=%v", p.FocusSessions, err)
 	}
 }
+
+func TestFooterPinnedToBottom(t *testing.T) {
+	m, _ := newTestModel(t)
+	const targetHeight = 40
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: targetHeight})
+	m = next.(Model)
+
+	assertPinned := func(label string, view string) {
+		t.Helper()
+		lines := strings.Split(view, "\n")
+		if len(lines) != targetHeight {
+			t.Fatalf("%s: got %d lines, want %d", label, len(lines), targetHeight)
+		}
+		if !strings.Contains(lines[len(lines)-1], "q: quit") {
+			t.Fatalf("%s: expected footer on last line, got %q", label, lines[len(lines)-1])
+		}
+	}
+
+	for _, key := range []string{"1", "2", "3", "4", "5"} {
+		next, _ = m.Update(keyMsg(key))
+		m = next.(Model)
+		assertPinned("tab "+key, m.View())
+	}
+
+	// Help overlay
+	next, _ = m.Update(keyMsg("?"))
+	m = next.(Model)
+	assertPinned("help overlay", m.View())
+	next, _ = m.Update(keyMsg("esc"))
+	m = next.(Model)
+
+	// Modal overlay
+	next, _ = m.Update(keyMsg("2"))
+	m = next.(Model)
+	next, _ = m.Update(keyMsg("n"))
+	m = next.(Model)
+	assertPinned("modal overlay", m.View())
+}
