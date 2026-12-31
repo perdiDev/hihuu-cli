@@ -28,6 +28,7 @@ type Config struct {
 	APIURL         string `json:"apiUrl"`
 	GoogleClientID string `json:"googleClientId,omitempty"`
 	DeviceName     string `json:"deviceName,omitempty"`
+	AutoSync       bool   `json:"autoSync,omitempty"`
 }
 
 // Credentials holds the sensitive session token and account metadata.
@@ -84,6 +85,14 @@ func (s *Store) LoadConfig() (Config, error) {
 	}
 	if v := strings.TrimSpace(os.Getenv("HIHUU_DEVICE_NAME")); v != "" {
 		cfg.DeviceName = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("HIHUU_AUTO_SYNC"))); v != "" {
+		switch v {
+		case "1", "true", "yes", "on":
+			cfg.AutoSync = true
+		case "0", "false", "no", "off":
+			cfg.AutoSync = false
+		}
 	}
 	cfg.APIURL = strings.TrimRight(strings.TrimSpace(cfg.APIURL), "/")
 	if cfg.APIURL == "" {

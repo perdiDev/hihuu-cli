@@ -30,7 +30,7 @@ type WebCallbackOptions struct {
 func AuthorizeWebCallback(ctx context.Context, opts WebCallbackOptions) (string, error) {
 	baseURL := strings.TrimRight(strings.TrimSpace(opts.APIURL), "/")
 	if baseURL == "" {
-		return "", errors.New("API URL is required (run `hihuu config set --api-url ...` or set HIHUU_API_URL)")
+		return "", errors.New("backend API URL is not configured")
 	}
 
 	state, err := randomState(32)
