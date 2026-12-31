@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"html"
 	"net"
 	"net/http"
 	"net/url"
@@ -78,10 +77,7 @@ func AuthorizeWebCallback(ctx context.Context, opts WebCallbackOptions) (string,
 		}
 		qp := r.URL.Query()
 		if oauthErr := qp.Get("error"); oauthErr != "" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprintf(w, "<html><body><h2>Hihuu login cancelled</h2><p>%s</p></body></html>",
-				html.EscapeString(oauthErr))
+			writeCallbackError(w, http.StatusBadRequest, "Sign-in cancelled", "You can close this tab and try again from your terminal.", oauthErr)
 			send(outcome{err: fmt.Errorf("login cancelled: %s", oauthErr)})
 			return
 		}
@@ -96,9 +92,7 @@ func AuthorizeWebCallback(ctx context.Context, opts WebCallbackOptions) (string,
 			send(outcome{err: errors.New("missing exchange code in callback")})
 			return
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, "<html><body><h2>Hihuu CLI login complete</h2><p>You can close this tab and return to your terminal.</p></body></html>")
+		writeCallbackSuccess(w)
 		send(outcome{code: code})
 	})
 

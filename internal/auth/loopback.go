@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"html"
 	"net"
 	"net/http"
 	"net/url"
@@ -95,10 +94,7 @@ func AuthorizeLoopback(ctx context.Context, opts LoopbackOptions) (*LoopbackResu
 		q := r.URL.Query()
 		if oauthErr := q.Get("error"); oauthErr != "" {
 			desc := q.Get("error_description")
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprintf(w, "<html><body><h2>Hihuu login cancelled</h2><p>%s</p></body></html>",
-				html.EscapeString(oauthErr))
+			writeCallbackError(w, http.StatusBadRequest, "Sign-in cancelled", "You can close this tab and try again from your terminal.", oauthErr)
 			send(callbackOutcome{err: fmt.Errorf("google oauth error: %s (%s)", oauthErr, desc)})
 			return
 		}
@@ -117,9 +113,7 @@ func AuthorizeLoopback(ctx context.Context, opts LoopbackOptions) (*LoopbackResu
 			return
 		}
 
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, "<html><body><h2>Hihuu CLI login complete</h2><p>You can close this tab and return to your terminal.</p></body></html>")
+		writeCallbackSuccess(w)
 		send(callbackOutcome{code: code})
 	})
 
