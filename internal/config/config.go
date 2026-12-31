@@ -15,7 +15,7 @@ import (
 // HIHUU_API_URL is set. Official releases or local builds can override it via:
 //
 //	-ldflags "-X github.com/perdidev/hihuu-cli/internal/config.DefaultAPIURL=http://127.0.0.1:8787"
-var DefaultAPIURL = "https://hihuu-backend.devnamous.workers.dev"
+var DefaultAPIURL = "https://hihuu.xihuu.biz.id"
 
 const (
 	appDirName = "hihuu"
