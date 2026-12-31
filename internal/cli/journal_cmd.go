@@ -347,6 +347,7 @@ func (a *App) runJournalToday(g globalOpts, args []string) error {
 		if _, _, err := ds.Save(p, nowUTC); err != nil {
 			return err
 		}
+		a.autoPushNative(g, p, "notes_journals")
 		if g.jsonOutput {
 			return a.writeJSON(entry)
 		}
@@ -495,6 +496,7 @@ func (a *App) runJournalAdd(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, nowUTC); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "notes_journals")
 
 	if g.jsonOutput {
 		return a.writeJSON(entry)
@@ -542,6 +544,7 @@ func (a *App) runJournalDelete(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, nowUTC); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "notes_journals")
 
 	if g.jsonOutput {
 		return a.writeJSON(map[string]any{"id": entry.ID, "deleted": true, "permanent": permanent})

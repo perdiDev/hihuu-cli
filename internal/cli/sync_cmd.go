@@ -5,12 +5,44 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/perdidev/hihuu-cli/internal/model"
 	"github.com/perdidev/hihuu-cli/internal/store"
 )
+
+// autoPushNative performs a best-effort scoped push to native encrypted endpoints
+// after local CLI mutations so changes appear on mobile without manual sync.
+func (a *App) autoPushNative(g globalOpts, payload *model.BackupPayload, scope string) {
+	if os.Getenv("HIHUU_NO_AUTO_SYNC") == "1" {
+		return
+	}
+	c, _, err := a.apiClient(g, true)
+	if err != nil {
+		return
+	}
+	pushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	switch scope {
+	case "notes_journals":
+		_, err = syncNotesAndJournalsPush(pushCtx, c, payload)
+	case "habits":
+		_, err = syncHabitsAndLogsPush(pushCtx, c, payload)
+	case "focus":
+		_, err = syncFocusSessionsPush(pushCtx, c, payload)
+	case "journal_templates":
+		_, err = syncJournalTemplatesPush(pushCtx, c, payload)
+	default:
+		return
+	}
+	if err != nil && !g.jsonOutput {
+		fmt.Fprintf(a.Stderr, "Warning: auto-sync failed (%v). Run `hihuu sync push --native` to retry.\n", err)
+	}
+}
 
 func (a *App) runSync(ctx context.Context, g globalOpts, args []string) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {

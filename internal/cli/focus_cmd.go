@@ -117,7 +117,7 @@ func (a *App) runFocusStart(ctx context.Context, g globalOpts, args []string) er
 		return nil
 	}
 
-	sess, err := a.saveFocusSession(minutes, mode, taskTitle, a.now().UTC())
+	sess, err := a.saveFocusSession(g, minutes, mode, taskTitle, a.now().UTC())
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func (a *App) runFocusLog(g globalOpts, args []string) error {
 		completedAt = parsed.UTC()
 	}
 
-	sess, err := a.saveFocusSession(minutes, mode, taskTitle, completedAt)
+	sess, err := a.saveFocusSession(g, minutes, mode, taskTitle, completedAt)
 	if err != nil {
 		return err
 	}
@@ -173,7 +173,7 @@ func (a *App) runFocusLog(g globalOpts, args []string) error {
 	return nil
 }
 
-func (a *App) saveFocusSession(minutes int, mode model.FocusTimerMode, taskTitle string, completedAt time.Time) (model.FocusSession, error) {
+func (a *App) saveFocusSession(g globalOpts, minutes int, mode model.FocusTimerMode, taskTitle string, completedAt time.Time) (model.FocusSession, error) {
 	id, err := store.NewID()
 	if err != nil {
 		return model.FocusSession{}, err
@@ -206,6 +206,7 @@ func (a *App) saveFocusSession(minutes int, mode model.FocusTimerMode, taskTitle
 	if _, _, err := ds.Save(p, a.now().UTC()); err != nil {
 		return model.FocusSession{}, err
 	}
+	a.autoPushNative(g, p, "focus")
 	return sess, nil
 }
 

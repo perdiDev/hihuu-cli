@@ -316,6 +316,7 @@ func (a *App) runHabitAdd(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, now); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "habits")
 
 	if g.jsonOutput {
 		return a.writeJSON(h)
@@ -427,6 +428,7 @@ func (a *App) runHabitCheck(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, nowUTC); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "habits")
 
 	streak := store.ComputeHabitStreak(h, p.HabitLogs, now)
 	if g.jsonOutput {
@@ -495,6 +497,7 @@ func (a *App) runHabitUncheck(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, now.UTC()); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "habits")
 
 	if g.jsonOutput {
 		return a.writeJSON(map[string]any{"habitId": h.ID, "dateKey": dateKey, "removed": true})
@@ -525,6 +528,7 @@ func (a *App) runHabitArchive(g globalOpts, args []string, archived bool) error 
 	if _, _, err := ds.Save(p, now); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "habits")
 	if g.jsonOutput {
 		return a.writeJSON(p.Habits[idx])
 	}
@@ -580,6 +584,7 @@ func (a *App) runHabitDelete(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, a.now().UTC()); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "habits")
 	if g.jsonOutput {
 		return a.writeJSON(map[string]any{"id": h.ID, "deleted": true, "removedLogs": removedLogs})
 	}

@@ -326,6 +326,7 @@ func (a *App) runNoteAdd(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, now); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "notes_journals")
 
 	if g.jsonOutput {
 		return a.writeJSON(note)
@@ -411,6 +412,7 @@ func (a *App) runNoteEdit(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, now); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "notes_journals")
 
 	if g.jsonOutput {
 		return a.writeJSON(note)
@@ -447,6 +449,7 @@ func (a *App) runNoteFlagToggle(g globalOpts, args []string, kind string, value 
 	if _, _, err := ds.Save(p, now); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "notes_journals")
 	if g.jsonOutput {
 		return a.writeJSON(note)
 	}
@@ -487,6 +490,7 @@ func (a *App) runNoteCheck(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, now); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "notes_journals")
 	if g.jsonOutput {
 		return a.writeJSON(note)
 	}
@@ -538,6 +542,7 @@ func (a *App) runNoteDelete(g globalOpts, args []string) error {
 	if _, _, err := ds.Save(p, now); err != nil {
 		return err
 	}
+	a.autoPushNative(g, p, "notes_journals")
 
 	if g.jsonOutput {
 		return a.writeJSON(map[string]any{"id": note.ID, "deleted": true, "permanent": permanent})
